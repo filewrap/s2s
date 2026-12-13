@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.env
+.cache/
+cache/
+data/
+runs/
+.ipynb_checkpoints/
+*.wav
+*.flac
+*.pt
+*.tar
+*.parquet

@@ -1,0 +1,58 @@
+{
+  "en_us": {
+    "bytes": 1721501976,
+    "license": "CC-BY-4.0",
+    "path": "parquet-data/en_us/train-00000-of-00001.parquet",
+    "repo": "google/fleurs",
+    "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+    "sha256": "0472c0b6eb31427c50350e8d44d5151ec9febfe26ffceaa6806c894806e87c07"
+  },
+  "hi_F": {
+    "bytes": 524236800,
+    "license": "CC-BY-4.0",
+    "path": "shards/hi/hi_F/hi_F_00000.tar",
+    "repo": "sulabhkatiyar/indic-tts-mini-24k",
+    "revision": "8fe16c93456540d567f4ae952adb18ab173912b3",
+    "sha256": "5eeb2476c9f46e9f020a8d2aba7d7f89bebbac72b29d4da1b843d4672f6afe07"
+  },
+  "hi_F_index": {
+    "bytes": 2089242,
+    "license": "CC-BY-4.0",
+    "path": "index/parts/hi_F.parquet",
+    "repo": "sulabhkatiyar/indic-tts-mini-24k",
+    "revision": "8fe16c93456540d567f4ae952adb18ab173912b3",
+    "sha256": "4167826a02704e9658ba3c83323de5ee5094d6c98f21ab3dba5c188a68fd87d6"
+  },
+  "hi_M": {
+    "bytes": 524175360,
+    "license": "CC-BY-4.0",
+    "path": "shards/hi/hi_M/hi_M_00000.tar",
+    "repo": "sulabhkatiyar/indic-tts-mini-24k",
+    "revision": "8fe16c93456540d567f4ae952adb18ab173912b3",
+    "sha256": "72859517b794afed39bf6dddd7cbed24f1062d2fdfa50b271b1f6d661d3f7bef"
+  },
+  "hi_M_index": {
+    "bytes": 1908532,
+    "license": "CC-BY-4.0",
+    "path": "index/parts/hi_M.parquet",
+    "repo": "sulabhkatiyar/indic-tts-mini-24k",
+    "revision": "8fe16c93456540d567f4ae952adb18ab173912b3",
+    "sha256": "6718132b54dfd4063480247c6d54ac6cbe7fd1f9978f6a21cd4986c07db19e85"
+  },
+  "hi_in": {
+    "bytes": 1529543468,
+    "license": "CC-BY-4.0",
+    "path": "parquet-data/hi_in/train-00000-of-00001.parquet",
+    "repo": "google/fleurs",
+    "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+    "sha256": "3b24169cda6ce63908f96427e4fd22481bfa9b2ff9ad112b129908f927e2531b"
+  },
+  "hinglish": {
+    "bytes": 389175414,
+    "license": "CC-BY-SA-4.0",
+    "path": "data/train-00000-of-00023.parquet",
+    "repo": "dianavdavidson/MUCS-Hinglish-traintestblindsplit",
+    "revision": "698cd59652b96b8158bbcf1ace12c21982186bfa",
+    "sha256": "6dea94dcd9debf80bb5bbeaf113e27190eacfc86f8ac4f023c775a9f2a80f928"
+  }
+}
