@@ -7,6 +7,7 @@ import random
 import re
 import shutil
 import sqlite3
+import time
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -127,6 +128,7 @@ class Pool:
             samples INTEGER, speaker TEXT, source TEXT);
           CREATE INDEX IF NOT EXISTS prompts ON clips(label,part);
           CREATE INDEX IF NOT EXISTS groups_idx ON clips(lang,part,id);
+          CREATE TABLE IF NOT EXISTS cursor_state(name TEXT PRIMARY KEY, checked INTEGER, accepted INTEGER);
           CREATE TABLE IF NOT EXISTS done (name TEXT PRIMARY KEY, source TEXT, accepted INTEGER);
         """)
 
@@ -145,14 +147,30 @@ class Pool:
         totals = self.totals()
 
         def progress(size, total):
-            notify(f"Downloading {key} · {size / total:.0%}", totals)
+            notify(f"Downloading {key} · {size / 1e6:.0f} / {total / 1e6:.0f} MB", totals)
 
         file = download(key, item, self.cache, progress)
-        accepted = 0
+        start, accepted = self.db.execute(
+            "SELECT checked, accepted FROM cursor_state WHERE name=?", (key,)
+        ).fetchone() or (0, 0)
+        last = 0.0
         with self.db:
             for i, (text, speaker, payload) in enumerate(rows(file, group, item.get("gated"))):
-                if i % 150 == 0:
-                    notify(f"Checking {key} · clip {i + 1}", self.totals())
+                if i < start:
+                    if time.monotonic() - last > 4:
+                        notify(f"Resuming {key} · {i} / {start} clips", totals)
+                        last = time.monotonic()
+                    continue
+                if i % 100 == 0:
+                    # Commit labels, file identities and offset together. A crash replays at most
+                    # the current group, with each FLAC written before SQLite commits its row.
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO cursor_state VALUES(?,?,?)", (key, i, accepted)
+                    )
+                    self.db.commit()
+                if i == start or i % 50 == 0 or time.monotonic() - last >= 4:
+                    notify(f"Checking {key} · clip {i + 1} · {accepted} accepted", self.totals())
+                    last = time.monotonic()
                     check_disk(self.root, 3)
                 part = split(group, text, speaker, item.get("gated"))
                 known = self.db.execute(
@@ -180,6 +198,7 @@ class Pool:
                 accepted += 1
             if not accepted:
                 raise Hold(f"No usable clips from {key}. Check source schema and filters.")
+            self.db.execute("DELETE FROM cursor_state WHERE name=?", (key,))
             self.db.execute(
                 "INSERT INTO done VALUES(?,?,?)", (key, json.dumps(item, sort_keys=True), accepted)
             )
@@ -193,7 +212,10 @@ class Pool:
         for j in [2, 1, 0]:
             group = ASR[j]
             for key, item in sources(group):
-                if self.totals().get(group, 0) >= limits[j]:
+                pending = self.db.execute(
+                    "SELECT 1 FROM cursor_state WHERE name=?", (key,)
+                ).fetchone()
+                if self.totals().get(group, 0) >= limits[j] and not pending:
                     break
                 self.ingest(group, key, item, notify)
             have = self.totals().get(group, 0)

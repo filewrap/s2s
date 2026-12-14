@@ -1,11 +1,14 @@
 """Interactive, private Kaggle sessions. Run with %run from the same notebook."""
 
 import argparse
+import fcntl
 import json
 import math
 import os
 import subprocess
 import sys
+import time
+from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 
@@ -82,6 +85,29 @@ def panel(d):
             (name + " CER", pct(dev[2][key]["cer"]))
             for name, key in [("Hindi", "hi_in"), ("Hinglish", "hinglish"), ("English", "en_us")]
         )
+    age = max(0, int(time.time() - d.get("updated", time.time())))
+    if d.get("state") in ("Preparing", "Prepared"):
+        pool = d.get("pool") or {}
+        limits = (2.5, 1.5, 1) if d.get("hours") == 5 else (14, 8, 3)
+        ready = [
+            min(pool.get(k, 0), goal) for k, goal in zip(("hi_in", "hinglish", "en_us"), limits)
+        ]
+        now, cap = sum(ready), sum(limits)
+        rows = [
+            ("Usable audio", f"{now:.2f} / {cap} h"),
+            ("Free disk", str(d.get("free_gb", "—")) + " GB"),
+        ]
+    rows.extend(
+        [
+            ("Update age", f"{age}s"),
+            ("Restarts", str(d.get("restarts", 0))),
+            ("Clock", time.strftime("%H:%M:%S UTC", time.gmtime())),
+        ]
+    )
+    if "drive_step" in d:
+        rows.append(("Drive step", str(d["drive_step"])))
+    if age >= 180 and d.get("state") in ("Preparing", "Training", "Validating"):
+        rows.append(("Watchdog", "No recent progress"))
     title = " · ".join(str(d.get(k) or "") for k in ("stage", "state", "hardware"))
     cards = "".join(f"<div><small>{k}</small><br><b>{escape(v)}</b></div>" for k, v in rows)
     return f"""<div style="background:white;color:#151515;font:14px system-ui;border:1px solid #ddd;border-radius:14px;padding:18px">
@@ -91,61 +117,273 @@ def panel(d):
     <p>{escape(d.get("message") or "Starting…")}</p></div>"""
 
 
-def launch(work, gpu, hours, resume, until):
-    cmd = command(work, gpu, hours, resume, until)
+def day_allowed(state, today):
+    first = datetime.fromisoformat(state.get("first_day", today))
+    return (
+        first <= datetime.fromisoformat(today) < first + timedelta(days=3)
+        and state.get("last_day") != today
+        and not state.get("hold")
+    )
+
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def active_worker(work):
+    with (work / "lock").open("a") as check:
+        try:
+            fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+
+
+def diagnostic(work):
+    d = status(work)
+    print(
+        "Worker lock:",
+        "busy" if active_worker(work) else "free",
+        "· last update:",
+        round(time.time() - d["updated"]) if d.get("updated") else "—",
+        "s ago",
+        "·",
+        d.get("state"),
+        d.get("message"),
+        "· saved step",
+        d.get("saved_step"),
+    )
+    print("FLAC files:", sum(1 for _ in (work / "clips").glob("*/*.flac")))
+
+
+def supervise(work, cmd, hours, env, cloud, state):
+    try:
+        from IPython.display import HTML, display
+
+        view = display(HTML(panel({"state": "Starting"})), display_id=True)
+    except ImportError:
+        view = None
+
+    from ops.snapshots import upload_weights
+
+    log = work / "worker.log"
+    started = time.time()
+    end = started + hours * 3600
+    next_sync = next_report = 0
+    tries = failures = 0
+    requested = False
+    while True:
+        # Retry the same absolute deadline, never a fresh session budget.
+        cmd[cmd.index("--budget-hours") + 1] = str(max(1, end - time.time()) / 3600)
+        launch = time.time()
+        stalled = False
+        with log.open("a") as output:
+            proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                while True:
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    d = status(work)
+                    now = time.time()
+                    if d.get("updated", 0) < launch:
+                        d = {"state": "Starting", "updated": launch}
+                    d["restarts"] = tries
+                    if cloud:
+                        d["drive_step"] = state.get("step", 0)
+                    if view is not None:
+                        view.update(HTML(panel(d)))
+                    if proc.poll() is not None:
+                        break
+                    if now >= next_report:
+                        print(
+                            time.strftime("%H:%M:%S UTC", time.gmtime()),
+                            d.get("state"),
+                            d.get("message", ""),
+                            "· step",
+                            d.get("step", 0),
+                            "· saved",
+                            d.get("saved_step"),
+                            flush=True,
+                        )
+                        next_report = now + 60
+                        if cloud:
+                            try:
+                                cloud.publish(state)
+                                cloud.report(d, state.get("step", 0))
+                                if cloud.command() != "RUN":
+                                    requested = True
+                                    stop(proc)
+                                    break
+                                if (
+                                    d.get("saved_step")
+                                    and now >= next_sync
+                                    and "--prepare-only" not in cmd
+                                ):
+                                    upload_weights(work, cloud, state)
+                                    next_sync = time.time() + 900
+                                failures = 0
+                            except Exception as exc:
+                                failures += 1
+                                print("Drive sync retry", failures, type(exc).__name__, flush=True)
+                                if failures >= 3 or isinstance(exc, RuntimeError):
+                                    raise
+                    if now >= end or (work / "PAUSE").exists():
+                        requested = True
+                        stop(proc)
+                        break
+                    if now - d["updated"] > 600:
+                        stalled = True
+                        stop(proc)
+                        break
+            finally:
+                stop(proc)
+        d = status(work)
+        d["restarts"] = tries
+        if requested or (proc.returncode == 0 and not stalled):
+            return d
+        if tries >= 2 or time.time() >= end - 150:
+            raise RuntimeError(f"Worker stopped. Check {log} privately before resuming.")
+        tries += 1
+        print("Restart", tries, "of 2 from the latest local save", flush=True)
+        time.sleep(10 * tries)
+
+
+def run(work, args, gpu, drive, state):
+    from ops.snapshots import restore_data, restore_weights, upload_data, upload_weights
+
+    until = args.until
+    if drive:
+        if state.get("hours", 0) > until:
+            raise RuntimeError("Use --until 25 for the existing larger Drive run.")
+        if drive.command() != "RUN":
+            print("Paused from S2S Live. Set B2 to RUN when ready.")
+            return
+        if args.daily:
+            today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
+            if not day_allowed(state, today):
+                print("Already started today, review required or three-day window closed.")
+                return
+            if state.get("hours") != until or not state.get("weights"):
+                raise RuntimeError(
+                    "Run CPU preparation and a checkpoint warm-up with --drive first."
+                )
+        drive.report(
+            {"state": "Restoring", "message": "Verifying data and weights"}, state.get("step", 0)
+        )
+        restore_data(work, drive, state)
+        restore_weights(work, drive, state)
+    train = gpu or args.daily
+    cmd = command(work, train, args.hours, args.resume or args.daily, until)
+    if args.daily:
+        if not gpu:
+            cmd.append("--cpu")
+        state.setdefault("first_day", today)
+        state["last_day"] = today
+        drive.publish(state)
     env = os.environ.copy()
-    if until == 25 and not gpu:
+    if until == 25 and not train:
         from kaggle_secrets import UserSecretsClient
 
         env["HF_TOKEN"] = UserSecretsClient().get_secret("HF_TOKEN")
     else:
         env.pop("HF_TOKEN", None)
-    work.mkdir(exist_ok=True, parents=True)
-    from IPython.display import HTML, display
-
-    view = display(HTML(panel({"state": "Starting"})), display_id=True)
-    log = work / "worker.log"
-
-    def show():
-        d = status(work)
-        if view is not None:
-            view.update(HTML(panel(d)))
-        else:
-            print(d.get("state"), d.get("step"), d.get("message"), flush=True)
-
-    with log.open("a") as output:
-        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT)
-        try:
-            while proc.poll() is None:
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    show()
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait()
-            show()
-    if proc.returncode:
-        raise RuntimeError(f"Worker exited with code {proc.returncode}. Check {log} privately.")
-    d = status(work)
-    print(d["state"], "·", d["message"])
-    if d["state"] == "Prepared":
-        print("Keep Files only enabled. Select GPU and rerun this cell.")
-    elif d.get("saved_step"):
-        print("Saved step", d["saved_step"], "·", work / "weights")
-        if d["state"] == "Paused":
-            print(
-                "For a time or step limit, resume with --resume. Check other pause reasons first."
+    try:
+        d = supervise(work, cmd, args.hours, env, drive, state)
+    except KeyboardInterrupt:
+        if drive and train:
+            upload_weights(work, drive, state)
+        raise
+    if drive:
+        if d.get("state") == "Prepared":
+            drive.report(
+                {"state": "Uploading", "message": "Saving verified audio packs"},
+                state.get("step", 0),
             )
+            upload_data(work, until, drive, state)
+        if train and state.get("hours") != until:
+            raise RuntimeError("Save the prepared data with --drive on CPU first.")
+        if state.get("hours") == until:
+            upload_weights(work, drive, state)
+        if train:
+            state["hold"] = d.get("state") == "Complete" or (
+                d.get("state") == "Paused"
+                and not any(
+                    x in d.get("message", "")
+                    for x in ("Time budget", "Requested benchmark", "Stopped safely")
+                )
+            )
+        drive.publish(state)
+        drive.report(d, state.get("step", 0))
+        print("Drive verified · saved step", state.get("step", 0))
+    print(d.get("state"), "·", d.get("message"))
+    if d.get("state") == "Prepared":
+        print("Select GPU and run the same cell again.")
+    if d.get("saved_step"):
+        print("Local step", d["saved_step"], "·", work / "weights")
+        print("For time or benchmark pauses use --resume. Review quality holds before restarting.")
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--hours", type=float, default=2)
     parser.add_argument("--until", type=int, choices=[5, 25], default=5)
-    parser.add_argument("--resume", action="store_true")
+    for flag in ["resume", "drive", "drive-test", "daily", "status"]:
+        parser.add_argument("--" + flag, action="store_true")
     args = parser.parse_args()
+    WORK.mkdir(exist_ok=True, parents=True)
+    if args.status:
+        diagnostic(WORK)
+        return
+    if not 0.05 < args.hours <= 11:
+        parser.error("Choose more than three minutes and at most eleven hours.")
+    sys.path.insert(0, str(ROOT))
     import torch
 
-    launch(WORK, torch.cuda.is_available(), args.hours, args.resume, args.until)
+    from ops.cloud import Cloud
+
+    with (WORK / "supervisor.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if active_worker(WORK):
+            raise RuntimeError("Existing worker. Use --status first.")
+        if args.drive_test:
+            Cloud(setup=True).probe()
+            return
+        drive = Cloud() if args.drive or args.daily else None
+        state = drive.acquire() if drive else {}
+        try:
+            if (
+                drive
+                and torch.cuda.is_available()
+                and not args.daily
+                and state.get("hours") != args.until
+            ):
+                raise RuntimeError("Prepare this stage with --drive on CPU first.")
+            run(WORK, args, torch.cuda.is_available(), drive, state)
+        except BaseException as exc:
+            if drive:
+                try:
+                    drive.report(
+                        {
+                            "state": "Stopped",
+                            "message": type(exc).__name__ + " · inspect private notebook",
+                        },
+                        state.get("step", 0),
+                    )
+                except Exception:
+                    pass
+            raise
+        finally:
+            if drive:
+                drive.publish(state, finish=True)
+
+
+if __name__ == "__main__":
+    main()
