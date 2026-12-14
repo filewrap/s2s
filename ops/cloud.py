@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ops.connection import credentials
+
 IST = timezone(timedelta(hours=5, minutes=30))
 MIB = 1024**2
 FOLDER = "application/vnd.google-apps.folder"
@@ -32,27 +34,32 @@ def execute(req):
 class Cloud:
     def __init__(self, setup=False):
         from google.oauth2.credentials import Credentials
-        from google_auth_httplib2 import AuthorizedHttp
+        from google_auth_httplib2 import AuthorizedHttp, Request
         from googleapiclient.discovery import build
         from httplib2 import Http
-        from kaggle_secrets import UserSecretsClient
 
-        secret = UserSecretsClient().get_secret
+        print("Checking Kaggle secrets…", flush=True)
+        secret = credentials()
         creds = Credentials(
             None,
-            refresh_token=secret("S2S_REFRESH_TOKEN"),
-            client_id=secret("S2S_CLIENT_ID"),
-            client_secret=secret("S2S_CLIENT_SECRET"),
+            refresh_token=secret["S2S_REFRESH_TOKEN"],
+            client_id=secret["S2S_CLIENT_ID"],
+            client_secret=secret["S2S_CLIENT_SECRET"],
             token_uri="https://oauth2.googleapis.com/token",
             scopes=[SCOPE],
         )
-        http = AuthorizedHttp(creds, http=Http(timeout=90))
+        print("Secrets read · checking Google OAuth…", flush=True)
+        transport = Http(timeout=90)
+        creds.refresh(Request(transport))
+        print("OAuth OK · checking Drive…", flush=True)
+        http = AuthorizedHttp(creds, http=transport)
         self.drive = build("drive", "v3", http=http, cache_discovery=False)
         self.files = self.drive.files()
         self.sheets = build("sheets", "v4", http=http, cache_discovery=False).spreadsheets()
         self.sheet = self.sheets.values()
         self.sent = self.received = 0
         self.root = self.locate("S2S-Kaggle-v1", "root", FOLDER, setup)
+        print("Drive folder OK · checking dashboard…", flush=True)
         self.board = self.locate("S2S Live", self.root, SHEET, setup)
         print("Dashboard · https://docs.google.com/spreadsheets/d/" + self.board, flush=True)
         print("Backup · https://drive.google.com/drive/folders/" + self.root, flush=True)
@@ -269,12 +276,14 @@ class Cloud:
                 )
             )
         state = self.read()
+        print("Drive state OK · checking Google Sheets…", flush=True)
         if not self.command() and not state.get("hours"):
             self.cells("A2", [["Edit RUN / PAUSE", "RUN"]])
         self.format_board()
         if not state.get("expires", 0) > time.time():
             self.report({"state": "Drive ready", "message": "Warm-up passed"}, state.get("step", 0))
-        print("Drive + Sheets OK")
+        print("Drive + Sheets OK", flush=True)
+        return state
 
     def acquire(self):
         # Pre-generated IDs make concurrent creation fail with HTTP 409.

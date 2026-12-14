@@ -41,7 +41,9 @@ def command(work, gpu, hours, resume, until):
     weights = work / "weights"
     saved = any((weights / f"5-{name}.pt").is_file() for name in ("latest", "previous"))
     if resume and not saved:
-        raise RuntimeError("Missing S3.2 checkpoint. Check Files only or restore the private run.")
+        raise RuntimeError(
+            "Missing S3.2 checkpoint. Use --connect for Drive recovery or first training. Only resume after a saved step."
+        )
     if resume and not gpu:
         raise RuntimeError("Select a GPU before resuming training.")
     if until == 25 and not saved:
@@ -53,7 +55,7 @@ def command(work, gpu, hours, resume, until):
     ]
     if not all((work / name).exists() for name in required):
         raise RuntimeError(
-            "Data missing. Select None and run the preparation cell first. Check Files only."
+            "Data missing in this session. If already uploaded, run --connect. Otherwise use Accelerator None and --connect first."
         )
     if not saved:
         if status(work).get("saved_step") or any(weights.glob("*.pt")):
@@ -288,7 +290,11 @@ def run(work, args, gpu, drive, state):
         state.setdefault("first_day", today)
         state["last_day"] = today
         drive.publish(state)
-    env = os.environ.copy()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("S2S_CLIENT_ID", "S2S_CLIENT_SECRET", "S2S_REFRESH_TOKEN")
+    }
     if until == 25 and not train:
         from kaggle_secrets import UserSecretsClient
 
@@ -335,9 +341,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--hours", type=float, default=2)
     parser.add_argument("--until", type=int, choices=[5, 25], default=5)
-    for flag in ["resume", "drive", "drive-test", "daily", "status"]:
+    for flag in ["resume", "drive", "drive-test", "daily", "status", "connect"]:
         parser.add_argument("--" + flag, action="store_true")
     args = parser.parse_args()
+    if args.connect:
+        if args.resume or args.daily or args.drive_test:
+            parser.error("Use --connect alone. The launcher determines the next step.")
+        args.drive = True
     WORK.mkdir(exist_ok=True, parents=True)
     if args.status:
         diagnostic(WORK)
@@ -356,7 +366,39 @@ def main():
         if args.drive_test:
             Cloud(setup=True).probe()
             return
-        drive = Cloud() if args.drive or args.daily else None
+        gpu = torch.cuda.is_available()
+        if args.connect:
+            diagnostic(WORK)
+            print(
+                "GPU · restore before training"
+                if gpu
+                else "CPU · verify Drive, prepare and back up data",
+                flush=True,
+            )
+            drive = Cloud(setup=not gpu)
+            if not gpu:
+                drive.probe()
+            else:
+                preview = drive.read()
+                if preview.get("hours") != args.until or not preview.get("packs"):
+                    print(
+                        "S2S ERROR · NO_DRIVE_DATA · Select Accelerator None and run this same cell first."
+                    )
+                    return
+                print(
+                    "Drive audio packs",
+                    len(preview["packs"]),
+                    "· checkpoint step",
+                    preview.get("step", 0),
+                    flush=True,
+                )
+                if preview.get("step") and not preview.get("weights", {}).get(
+                    f"{args.until}-latest.pt"
+                ):
+                    print("S2S ERROR · INCOMPLETE_BACKUP · Check the original Drive folder.")
+                    return
+        else:
+            drive = Cloud() if args.drive or args.daily else None
         state = drive.acquire() if drive else {}
         try:
             if (
@@ -366,7 +408,20 @@ def main():
                 and state.get("hours") != args.until
             ):
                 raise RuntimeError("Prepare this stage with --drive on CPU first.")
-            run(WORK, args, torch.cuda.is_available(), drive, state)
+            run(WORK, args, gpu, drive, state)
+            if args.connect and not gpu:
+                confirmed = drive.read()
+                if (
+                    confirmed.get("hours") == args.until
+                    and confirmed.get("packs")
+                    and status(WORK).get("state") == "Prepared"
+                    and drive.command() == "RUN"
+                ):
+                    print("GPU READY · Select T4 and run this same cell again.", flush=True)
+                else:
+                    print(
+                        "Stay on CPU. Check the PAUSE command and preparation status.", flush=True
+                    )
         except BaseException as exc:
             if drive:
                 try:
@@ -385,5 +440,18 @@ def main():
                 drive.publish(state, finish=True)
 
 
+def entry():
+    if not any(x in sys.argv for x in ("--connect", "--drive", "--drive-test", "--daily")):
+        return main()
+    try:
+        return main()
+    except Exception as exc:
+        from ops.connection import describe
+
+        # Keep raw OAuth exceptions and tracebacks out of the notebook and version logs.
+        message = describe(exc, "KAGGLE_DRIVE")
+    raise RuntimeError(message) from None
+
+
 if __name__ == "__main__":
-    main()
+    entry()
