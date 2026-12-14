@@ -6,6 +6,8 @@
 
 ## Kaggle और Google Drive
 
+**[ट्रेनिंग शुरू हो चुकी है? यहाँ से आगे बढ़ें](docs/HANDOFF.md)** · लाइव प्रगति, रुकने का कारण, बैकअप, रिकवरी और Daily शेड्यूल।
+
 **[FLAC files 0 या OAuth error के लिए दस अलग सेल](docs/RESCUE.md)** · [रिकवरी notebook](notebooks/kaggle_rescue.ipynb)
 
 **[रुकी हुई सेल, Drive सेटअप और रिकवरी](docs/DRIVE.md)** · [पहली जाँच](notebooks/kaggle_drive.ipynb) · [तीन दिन की CPU ट्रेनिंग](notebooks/kaggle_daily.ipynb)
