@@ -1,5 +1,7 @@
 # s2s / हिंदी और Hinglish
 
+**[Step 725 पर रुके मॉडल के लिए अलग रिकवरी सेल](docs/RECOVERY.md)** · 6/6 Microfit के बाद का प्रयोग।
+
 **[Colab में खोलें](https://colab.research.google.com/github/filewrap/s2s/blob/main/notebooks/warmup.ipynb)** · [S3 results](docs/S3.md) · [Data and credits](docs/DATA.md) · [Plan](docs/PLAN.md)
 
 हमारा लक्ष्य है हिंदी, Hinglish और English सुनकर हिंदी या Hinglish में जवाब देना। दो हिंदी आवाज़ों के लिए शुरुआती acoustic model है। अभी खुली बातचीत और स्पष्ट synthesized speech बाकी हैं।

@@ -1,5 +1,7 @@
 # S3.2 के 100 कदम के बाद क्या करें
 
+**[Step 725 पर रुके मॉडल के लिए अलग रिकवरी सेल](RECOVERY.md)** · 6/6 Microfit के बाद का प्रयोग।
+
 **चलती सेल को पूरा होने दें।** उसी काम की दूसरी सेल, पुरानी notebook का Run All या नया schedule साथ में शुरू न करें। पहले **S2S Live** देखें। **Complete** पर इसी चरण को फिर चलाने की ज़रूरत नहीं है।
 
 [फ़ोन पर S2S Live खोजें](https://drive.google.com/drive/search?q=S2S%20Live) · [Daily notebook](../notebooks/kaggle_daily.ipynb) · [Drive गाइड](DRIVE.md) · [डेटा के स्रोत](DATA.md)
