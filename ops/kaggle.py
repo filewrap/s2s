@@ -384,7 +384,13 @@ def run(work, args, gpu, drive, state):
         print("Select GPU and run the same cell again.")
     if d.get("saved_step"):
         print("Local step", d["saved_step"], "·", work / "weights")
-        if train:
+        if "Validation gate not met" in (d.get("message") or "") and until == 5:
+            print("S3.2 quality hold · keep both checkpoints. Do not resume or scale yet.")
+            print(
+                "Review from the repo directory: python -u -m ops.review"
+                + (" --drive" if drive else f" --work {work}")
+            )
+        elif train and d.get("state") == "Paused":
             print(
                 "For time or benchmark pauses use --resume. Review quality holds before restarting."
             )

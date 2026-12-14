@@ -63,7 +63,7 @@ def mark(work, state):
     (work / "drive-data.json").write_text(json.dumps(token))
 
 
-def restore_data(work, drive, state):
+def restore_data(work, drive, state, *, renew_lease=True):
     if not state.get("packs"):
         return
     marker = work / "drive-data.json"
@@ -108,7 +108,8 @@ def restore_data(work, drive, state):
                         )
                     part.replace(dest)
             path.unlink()
-            drive.publish(state)
+            if renew_lease:
+                drive.publish(state)
         for f in tmp.glob("*.jsonl"):
             f.replace(work / f.name)
         (tmp / "pool.sqlite").replace(work / "pool.sqlite")

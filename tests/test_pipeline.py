@@ -111,6 +111,28 @@ class Continuous(unittest.TestCase):
         with self.assertRaisesRegex(p.Hold, "Manifest"):
             p.train_stage(args, self.ui, p.PLAN[0], files, None)
 
+    def test_review_keeps_hold_and_checkpoint(self):
+        from ops.review import files as checkpoint_files
+        from ops.review import review
+
+        args, manifests = self.experiment()
+        args.steps = 0
+        metrics = {g: dict(cer=1.0, blank_fraction=1.0) for g in p.GROUPS}
+        with (
+            patch.object(p, "validate", return_value=metrics),
+            self.assertRaisesRegex(p.Hold, "Validation gate"),
+        ):
+            p.train_stage(args, self.ui, (5, 1, 0.5), manifests, None)
+        paths = checkpoint_files(self.root)
+        initial = [p.digest(path) for path in paths.values()]
+        report = review(self.root, paths, "cpu")
+        self.assertFalse(report["latest"]["passed"])
+        self.assertEqual(report["latest"]["dev"]["hi_in"]["n"], 1)
+        self.assertEqual([p.digest(path) for path in paths.values()], initial)
+        manifests[1].write_text(manifests[1].read_text() + manifests[1].read_text())
+        with self.assertRaisesRegex(ValueError, "manifests differ"):
+            review(self.root, paths, "cpu")
+
     def test_advance(self):
         args, files = self.experiment()
         args.steps = 0
