@@ -55,6 +55,45 @@ def credentials():
     return values
 
 
+def refresh_google(creds, request):
+    """Classify failures at the token endpoint without recording the response body."""
+    from google.auth.exceptions import RefreshError
+
+    status = None
+
+    def exchange(*args, **kwargs):
+        nonlocal status
+        reply = request(*args, **kwargs)
+        status = reply.status
+        return reply
+
+    try:
+        creds.refresh(exchange)
+    except RefreshError as exc:
+        reason = str(exc).lower()
+        known = {
+            "invalid_rapt": "OAUTH_REAUTH · Google requires a fresh sign-in.",
+            "invalid_grant": "OAUTH_GRANT · Re-authorize with the original Web client and replace only S2S_REFRESH_TOKEN.",
+            "invalid_client": "OAUTH_CLIENT · Check the matching client ID and client secret.",
+            "unauthorized_client": "OAUTH_CLIENT_TYPE · Verify the Web client used in OAuth Playground.",
+            "invalid_scope": "OAUTH_SCOPE · Authorize only drive.file with the same client.",
+            "invalid_request": "OAUTH_REQUEST · Check the OAuth client and refresh token format.",
+            "access_denied": "OAUTH_DENIED · Check account consent and OAuth test users.",
+            "admin_policy_enforced": "OAUTH_POLICY · This account has a Google admin restriction.",
+            "temporarily_unavailable": "OAUTH_RETRY · Google temporarily unavailable. Retry later.",
+            "server_error": "OAUTH_RETRY · Google token service returned an error.",
+        }
+        for key, tip in known.items():
+            if key in reason:
+                raise SetupIssue(tip) from None
+        if getattr(exc, "retryable", False) or status in (429, 500, 502, 503, 504):
+            raise SetupIssue("OAUTH_RETRY · Temporary refresh failure. Retry later.") from None
+        http = f"HTTP_{status}" if type(status) is int else "NO_STATUS"
+        raise SetupIssue(
+            f"OAUTH_REPLY · {http} · Google did not return a usable access token."
+        ) from None
+
+
 def describe(exc, phase):
     if isinstance(exc, SetupIssue):
         return "S2S ERROR · " + str(exc)
@@ -130,5 +169,7 @@ def describe(exc, phase):
         return "S2S ERROR · AUTH_401 · Check OAuth client and refresh token."
     if code == 429 or isinstance(code, int) and code >= 500:
         return f"S2S ERROR · {service}_RETRY · Temporary Google API failure. Retry later."
+    if type(exc).__name__ == "RefreshError":
+        return "S2S ERROR · OAUTH_RECHECK · Run the isolated --repair command."
     status = f"HTTP_{code}" if isinstance(code, int) else type(exc).__name__
     return f"S2S ERROR · {phase} · {status}"

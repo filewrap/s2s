@@ -330,7 +330,7 @@ def run(work, args, gpu, drive, state):
         drive.report(d, state.get("step", 0))
         print("Drive verified · saved step", state.get("step", 0))
     print(d.get("state"), "·", d.get("message"))
-    if d.get("state") == "Prepared":
+    if d.get("state") == "Prepared" and not getattr(args, "repair", False):
         print("Select GPU and run the same cell again.")
     if d.get("saved_step"):
         print("Local step", d["saved_step"], "·", work / "weights")
@@ -341,9 +341,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--hours", type=float, default=2)
     parser.add_argument("--until", type=int, choices=[5, 25], default=5)
-    for flag in ["resume", "drive", "drive-test", "daily", "status", "connect"]:
+    for flag in ["resume", "drive", "drive-test", "daily", "status", "connect", "repair"]:
         parser.add_argument("--" + flag, action="store_true")
     args = parser.parse_args()
+    if args.repair:
+        if (
+            args.connect
+            or args.resume
+            or args.daily
+            or args.drive_test
+            or args.status
+            or args.until != 5
+        ):
+            parser.error("Use --repair alone for S3.2.")
+        args.connect = True
     if args.connect:
         if args.resume or args.daily or args.drive_test:
             parser.error("Use --connect alone. The launcher determines the next step.")
@@ -366,7 +377,8 @@ def main():
         if args.drive_test:
             Cloud(setup=True).probe()
             return
-        gpu = torch.cuda.is_available()
+        # Repair must run in place even if the notebook's hardware selector is inaccessible.
+        gpu = not args.repair and torch.cuda.is_available()
         if args.connect:
             diagnostic(WORK)
             print(
@@ -401,12 +413,7 @@ def main():
             drive = Cloud() if args.drive or args.daily else None
         state = drive.acquire() if drive else {}
         try:
-            if (
-                drive
-                and torch.cuda.is_available()
-                and not args.daily
-                and state.get("hours") != args.until
-            ):
+            if drive and gpu and not args.daily and state.get("hours") != args.until:
                 raise RuntimeError("Prepare this stage with --drive on CPU first.")
             run(WORK, args, gpu, drive, state)
             if args.connect and not gpu:
@@ -417,7 +424,13 @@ def main():
                     and status(WORK).get("state") == "Prepared"
                     and drive.command() == "RUN"
                 ):
-                    print("GPU READY · Select T4 and run this same cell again.", flush=True)
+                    if args.repair:
+                        print(
+                            "S2S READY · Drive and prepared data verified. No training started.",
+                            flush=True,
+                        )
+                    else:
+                        print("GPU READY · Select T4 and run this same cell again.", flush=True)
                 else:
                     print(
                         "Stay on CPU. Check the PAUSE command and preparation status.", flush=True
@@ -441,7 +454,9 @@ def main():
 
 
 def entry():
-    if not any(x in sys.argv for x in ("--connect", "--drive", "--drive-test", "--daily")):
+    if not any(
+        x in sys.argv for x in ("--connect", "--drive", "--drive-test", "--daily", "--repair")
+    ):
         return main()
     try:
         return main()
@@ -454,4 +469,19 @@ def entry():
 
 
 if __name__ == "__main__":
-    entry()
+    # %run may share a kernel with an older checkout even after a successful git pull.
+    # Refresh only this runner's helpers; leave unrelated notebook modules alone.
+    for module in ("ops.connection", "ops.cloud", "ops.snapshots"):
+        sys.modules.pop(module, None)
+    if "ops" in sys.modules and str(ROOT / "ops") not in getattr(
+        sys.modules["ops"], "__path__", ()
+    ):
+        sys.modules.pop("ops", None)
+    try:
+        entry()
+    except RuntimeError as exc:
+        if "--repair" not in sys.argv or not str(exc).startswith("S2S ERROR"):
+            raise
+        print(str(exc), flush=True)
+        if "IPython" not in sys.modules:
+            raise SystemExit(1) from None

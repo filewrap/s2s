@@ -112,3 +112,58 @@ class ConnectTests(unittest.TestCase):
             kaggle.entry()
             self.assertEqual(train.call_args.args[1][-2:], ["--steps", "100"])
             self.assertEqual(train.call_args.args[0], Path(temp))
+
+    def test_repair_prepares_data_on_current_session(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(kaggle, "WORK", Path(temp)),
+            patch.object(sys, "argv", ["kaggle.py", "--repair"]),
+            patch("ops.cloud.Cloud") as cloud,
+            patch("torch.cuda.is_available", return_value=True) as hardware,
+            patch("ops.snapshots.restore_data"),
+            patch("ops.snapshots.restore_weights"),
+            patch("ops.snapshots.upload_weights"),
+            patch("ops.kaggle.supervise", return_value={"state": "Prepared"}) as worker,
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            store = cloud.return_value
+            store.command.return_value = "RUN"
+            store.read.return_value = store.acquire.return_value = {
+                "hours": 5,
+                "packs": [{"sha": "test"}],
+            }
+            (Path(temp) / "status.json").write_text(json.dumps({"state": "Prepared"}))
+            kaggle.entry()
+            store.probe.assert_called_once()
+            hardware.assert_not_called()
+            self.assertIn("--prepare-only", worker.call_args.args[1])
+            self.assertIn("S2S READY", out.getvalue())
+
+    def test_refresh_redaction(self):
+        from types import SimpleNamespace
+
+        from ops.connection import refresh_google
+
+        class RefreshError(Exception):
+            pass
+
+        module = SimpleNamespace(RefreshError=RefreshError)
+
+        class Credentials:
+            def refresh(self, request):
+                request()
+                raise RefreshError(self.message)
+
+        creds = Credentials()
+        with patch.dict(sys.modules, {"google.auth.exceptions": module}):
+            for key, hint in [
+                ("invalid_grant", "OAUTH_GRANT"),
+                ("unauthorized_client", "OAUTH_CLIENT_TYPE"),
+                ("invalid_client", "OAUTH_CLIENT"),
+                ("unknown", "HTTP_400"),
+            ]:
+                creds.message = key + " private-do-not-print"
+                with self.assertRaises(SetupIssue) as caught:
+                    refresh_google(creds, lambda: SimpleNamespace(status=400))
+                self.assertIn(hint, str(caught.exception))
+                self.assertNotIn("private-do-not-print", str(caught.exception))

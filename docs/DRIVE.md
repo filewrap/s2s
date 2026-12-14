@@ -2,6 +2,22 @@
 
 पहले CPU से डेटा बनाना है। फिर GPU पर पहली जाँच करनी है। उसके बाद चाहें तो तीन दिन तक रोज़ एक तय समय पर CPU से ट्रेनिंग आगे बढ़ा सकते हैं। हर बार वही निजी Drive फ़ोल्डर और **S2S Live** वाली Google Sheet इस्तेमाल होगी। किसी VPS की ज़रूरत नहीं है।
 
+## RefreshError आने पर
+
+उसी खुली private notebook में एक नई सेल से यह चलाएँ। यह वर्तमान मशीन की सेटिंग बदले बिना ताज़े Python प्रोसेस में काम करता है। पहले से जुड़े तीनों Secrets इस्तेमाल होंगे। टोकन या JSON सेल में न लिखें।
+
+```python
+!git -C /kaggle/working/s2s pull --ff-only && python -u /kaggle/working/s2s/ops/kaggle.py --repair
+```
+
+**S2S READY** आने पर Drive की जाँच और S3.2 का डेटा बैकअप पूरा हुआ। पहले से बैकअप हो तो यह उसे वापस लाता है। अगर डेटा कहीं भी तैयार नहीं था तो लगभग 3.64 GB सार्वजनिक स्रोत डाउनलोड होंगे। यह कमांड ट्रेनिंग शुरू नहीं करती है।
+
+- **OAUTH_GRANT** पर उसी Web client से दोबारा consent देकर केवल refresh token बदलें।
+- **OAUTH_CLIENT** या **OAUTH_CLIENT_TYPE** पर OAuth Playground के Web client और Kaggle में रखे client की जोड़ी जाँचें।
+- **OAUTH_SCOPE** पर drive.file की अनुमति जाँचें।
+- **OAUTH_REPLY** पर केवल HTTP कोड सहित S2S ERROR लाइन साझा करें। उस कोड से पहले अपने Secrets न बदलें।
+- **OAUTH_RETRY** पर कुछ देर बाद फिर चलाएँ। अगर एक ही समस्या बार-बार आए तो सिर्फ़ S2S ERROR वाली लाइन दें।
+
 ## GPU पर FLAC files 0 या Missing S3.2 checkpoint
 
 पुरानी सेल `--drive` के बिना केवल उसी session की फाइलें देखती है। CPU पर Prepared का अर्थ है कि स्थानीय डेटा तैयार है। GPU पर पहली ट्रेनिंग शुरू होने से पहले saved step खाली होना सामान्य है। नीचे के **एक ही cell** से CPU तैयारी और GPU restore करें। पुरानी cells साथ में न चलाएँ।

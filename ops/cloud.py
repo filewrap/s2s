@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ops.connection import credentials
+from ops.connection import credentials, refresh_google
 
 IST = timezone(timedelta(hours=5, minutes=30))
 MIB = 1024**2
@@ -50,7 +50,7 @@ class Cloud:
         )
         print("Secrets read · checking Google OAuth…", flush=True)
         transport = Http(timeout=90)
-        creds.refresh(Request(transport))
+        refresh_google(creds, Request(transport))
         print("OAuth OK · checking Drive…", flush=True)
         http = AuthorizedHttp(creds, http=transport)
         self.drive = build("drive", "v3", http=http, cache_discovery=False)
