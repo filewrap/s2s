@@ -323,11 +323,11 @@ def run(work, args, gpu, drive, state):
         )
         restore_data(work, drive, state)
         restore_weights(work, drive, state)
-    train = gpu or args.daily
+    train = gpu or args.daily or getattr(args, "train", False)
     cmd = command(work, train, args.hours, args.resume or args.daily, until)
+    if train and not gpu:
+        cmd.append("--cpu")
     if args.daily:
-        if not gpu:
-            cmd.append("--cpu")
         state.setdefault("first_day", today)
         state["last_day"] = today
         drive.publish(state)
@@ -398,9 +398,13 @@ def main():
     for flag in ["resume", "drive", "drive-test", "daily", "status", "connect", "repair"]:
         parser.add_argument("--" + flag, action="store_true")
     rescue = parser.add_mutually_exclusive_group()
-    for flag in ["local", "audit", "secrets-check"]:
+    for flag in ["local", "audit", "secrets-check", "train"]:
         rescue.add_argument("--" + flag, action="store_true")
     args = parser.parse_args()
+    if args.train:
+        if any((args.daily, args.connect, args.status, args.drive_test, args.repair)):
+            parser.error("Use --train alone or with --resume, --hours and --until.")
+        args.drive = True
     if args.local or args.audit or args.secrets_check:
         if any(
             (
@@ -472,17 +476,20 @@ def main():
         import torch
 
         gpu = not args.repair and torch.cuda.is_available()
-        if args.connect:
+        if args.connect or args.train:
             diagnostic(WORK)
-            if not args.repair:
+            if args.train:
+                print("Training requested · verifying Drive backup", flush=True)
+            elif not args.repair:
                 print(
                     "GPU · restore before training"
                     if gpu
                     else "CPU · verify Drive, prepare and back up data",
                     flush=True,
                 )
-            drive = Cloud(setup=not gpu)
-            if not gpu:
+            prepare = not (gpu or args.train)
+            drive = Cloud(setup=prepare)
+            if prepare:
                 drive.probe()
             else:
                 preview = drive.read()
@@ -507,7 +514,12 @@ def main():
             drive = Cloud() if args.drive or args.daily else None
         state = drive.acquire() if drive else {}
         try:
-            if drive and gpu and not args.daily and state.get("hours") != args.until:
+            if (
+                drive
+                and (gpu or args.train)
+                and not args.daily
+                and state.get("hours") != args.until
+            ):
                 raise RuntimeError("Prepare this stage with --drive on CPU first.")
             run(WORK, args, gpu, drive, state)
             if args.connect and not gpu:
@@ -548,7 +560,15 @@ def main():
 def entry():
     if not any(
         x in sys.argv
-        for x in ("--secrets-check", "--connect", "--drive", "--drive-test", "--daily", "--repair")
+        for x in (
+            "--train",
+            "--secrets-check",
+            "--connect",
+            "--drive",
+            "--drive-test",
+            "--daily",
+            "--repair",
+        )
     ):
         return main()
     try:

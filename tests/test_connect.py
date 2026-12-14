@@ -186,6 +186,48 @@ class ConnectTests(unittest.TestCase):
             cloud.assert_not_called()
             self.assertIn("LOCAL PAUSED", out.getvalue())
 
+    def test_train_uses_verified_backup_even_without_accelerator(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(kaggle, "WORK", Path(temp)),
+            patch.object(sys, "argv", ["kaggle.py", "--train"]),
+            patch("ops.cloud.Cloud") as cloud,
+            patch("torch.cuda.is_available", return_value=False),
+            patch("ops.snapshots.restore_data"),
+            patch("ops.snapshots.restore_weights"),
+            patch("ops.snapshots.upload_weights"),
+            patch(
+                "ops.kaggle.supervise",
+                return_value={"state": "Paused", "message": "Requested benchmark"},
+            ) as worker,
+            redirect_stdout(io.StringIO()),
+        ):
+            store = cloud.return_value
+            store.command.return_value = "RUN"
+            store.read.return_value = {}
+            kaggle.entry()
+            worker.assert_not_called()
+            store.acquire.assert_not_called()
+            store.read.return_value = store.acquire.return_value = {
+                "hours": 5,
+                "packs": [{"sha": "a"}],
+            }
+            for f in ("clips", "pool.sqlite", "5-train.jsonl", "5-dev.jsonl"):
+                (Path(temp) / f).touch()
+            kaggle.entry()
+            cmd = worker.call_args.args[1]
+            self.assertNotIn("--prepare-only", cmd)
+            self.assertIn("--cpu", cmd)
+            self.assertEqual(cmd[cmd.index("--steps") + 1], "100")
+            store.probe.assert_not_called()
+            sys.argv.append("--resume")
+            with self.assertRaisesRegex(RuntimeError, "NO_CHECKPOINT"):
+                kaggle.entry()
+            (Path(temp) / "weights").mkdir()
+            (Path(temp) / "weights/5-latest.pt").touch()
+            kaggle.entry()
+            self.assertNotIn("--steps", worker.call_args.args[1])
+
     def test_refresh_redaction(self):
         from types import SimpleNamespace
 

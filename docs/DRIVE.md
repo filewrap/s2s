@@ -2,6 +2,21 @@
 
 पहले CPU से डेटा बनाना है। फिर GPU पर पहली जाँच करनी है। उसके बाद चाहें तो तीन दिन तक रोज़ एक तय समय पर CPU से ट्रेनिंग आगे बढ़ा सकते हैं। हर बार वही निजी Drive फ़ोल्डर और **S2S Live** वाली Google Sheet इस्तेमाल होगी। किसी VPS की ज़रूरत नहीं है।
 
+## S2S READY के बाद ट्रेनिंग
+
+S2S Live में B2 को RUN रखें। इसी निजी notebook में एक सेल चलाएँ। खाली session में पहले repo फिर से clone करें। `--train` Drive की जाँच करके उपलब्ध मशीन पर ट्रेनिंग शुरू करता है। ऑडियो पहले से स्थानीय हो तो दोबारा डाउनलोड नहीं होता। पहली बार अधिकतम 100 कदम चलेंगे। पहले से checkpoint हो तो उसी से आगे बढ़ेगा।
+
+```python
+!git -C /kaggle/working/s2s pull --ff-only
+%run /kaggle/working/s2s/ops/kaggle.py --train --hours 2
+```
+
+**Drive verified · saved step** के साथ शून्य से बड़ी संख्या और **Requested benchmark** या **Time budget** मिलने पर अगली सेल चलाएँ। **Complete** या **Validation gate not met** पर पहले नतीजा देखें।
+
+```python
+%run /kaggle/working/s2s/ops/kaggle.py --train --resume --hours 2
+```
+
 ## ऑडियो ZIP पर RedirectMissingLocation आए तो
 
 पहले वाली 8 MiB फ़ाइल एक हिस्से में चली जाती थी। बड़ी फ़ाइल के बीच में Drive का HTTP 308 अगले हिस्से का संकेत है। पुराने क्लाइंट ने इसके लिए Location माँगी थी। अब Google का HTTP क्लाइंट यह जवाब संभालता है। उसी निजी notebook में नीचे की सेल चलाएँ। स्थानीय ऑडियो और Secrets वैसे ही रखें।
