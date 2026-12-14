@@ -32,8 +32,8 @@ def digest(path):
     return h.hexdigest()
 
 
-def fetch(key, cache):
-    item = CAT[key]
+def fetch(key, cache, catalog=CAT):
+    item = catalog[key]
     dest = cache / (key + Path(item["path"]).suffix)
     if dest.is_file() and dest.stat().st_size == item["bytes"] and digest(dest) == item["sha256"]:
         return dest

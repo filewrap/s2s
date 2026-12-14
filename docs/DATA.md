@@ -16,3 +16,15 @@ Upstream TTS preparation includes filtering, text normalization, resampling and 
 - Audio outside 1–12 seconds, nonfinite values, near silence and excessive clipping are filtered. Hashes remove repeated PCM, and identical normalized prompts within each group are skipped. MUCS uses a seeded round-robin over the available speaker IDs. FLEURS speaker IDs are unavailable in this loader. Avoid reporting speaker-independent scores on these clips.
 - The English group covers US English. Add Indian-accented English before judging English input. MUCS is technical speech, so add consented everyday code-switching. For later scale consider [Kathbath](https://huggingface.co/datasets/ai4bharat/Kathbath) and [IndicVoices](https://huggingface.co/datasets/ai4bharat/IndicVoices) after accepting their conditions. Keep [LAHAJA](https://huggingface.co/datasets/ai4bharat/Lahaja) for an independent evaluation.
 - For larger experiments, build new immutable manifests, isolate speaker/session and prompt leakage, and use sharded loading. The pilot trainer precomputes features in RAM. Do not point it at hundreds of hours.
+
+## S3 evaluation and practice features
+
+[Probe sources](../voice/eval_sources.json) pin the first FLEURS test shards for Hindi and US English and the first MUCS test shard from the same publishers cited above. The 36 test recordings are retrieved only for evaluation. The original pilot still uses train-only sampling. User audio is not part of this run.
+
+The compact practice file `checkpoints/s3/six.npz` holds normalized 80-bin log-Mel features and character labels from these public training examples. It is a transformed selection under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), with the original FLEURS and MUCS credits above. No endorsement is implied.
+
+| Source | Training IDs |
+|---|---|
+| FLEURS Hindi | 10515483002929390667.wav, 10215529999081655569.wav |
+| MUCS Hindi-English | 116077_xDrH2GG7J8zvYJbX_0056, 109686_HILoR2Or4G6QybRM_0002 |
+| FLEURS US English | 10064500262384950128.wav, 100511566475978219.wav |

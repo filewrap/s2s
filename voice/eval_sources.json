@@ -1,0 +1,26 @@
+{
+  "hi_in": {
+    "bytes": 305903369,
+    "license": "CC-BY-4.0",
+    "path": "parquet-data/hi_in/test-00000-of-00001.parquet",
+    "repo": "google/fleurs",
+    "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+    "sha256": "8a0be26c5584c1478233a6f47fb90275c713f72565327ea1da76c9f1cd5dd38b"
+  },
+  "en_us": {
+    "bytes": 401722686,
+    "license": "CC-BY-4.0",
+    "path": "parquet-data/en_us/test-00000-of-00001.parquet",
+    "repo": "google/fleurs",
+    "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+    "sha256": "6428a4d04d3aac29e16b45e039bb1470a8bd7aa334cf92f7984c9c520d1f234d"
+  },
+  "hinglish": {
+    "bytes": 294703211,
+    "license": "CC-BY-SA-4.0",
+    "path": "data/test-00000-of-00002.parquet",
+    "repo": "dianavdavidson/MUCS-Hinglish-traintestblindsplit",
+    "revision": "698cd59652b96b8158bbcf1ace12c21982186bfa",
+    "sha256": "adebcc93c58c245b68a4d4bb9a8f84536cb69ca08a01100cc8e095d33e93835d"
+  }
+}

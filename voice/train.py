@@ -18,14 +18,14 @@ from .prepare import digest
 from .text import SYMBOLS, encode
 
 
-def dataset(path, task):
+def dataset(path, task, *, split="train"):
     groups = LANGS if task == "asr" else VOICES
     rows = {g: [] for g in groups}
     for line in path.read_text(encoding="utf8").splitlines():
         r = json.loads(line)
         g = r["group"]
-        if r["split"] != "train" or g not in rows:
-            raise ValueError("Unexpected source or non-training clip")
+        if r["split"] != split or g not in rows:
+            raise ValueError("Unexpected source or split")
         audio, rate = sf.read(path.parent / r["audio"], dtype="int16")
         if (
             rate != (16000 if task == "asr" else 24000)
