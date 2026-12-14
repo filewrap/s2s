@@ -133,6 +133,24 @@ class Continuous(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "manifests differ"):
             review(self.root, paths, "cpu")
 
+    def test_microfit_isolated(self):
+        from ops.microfit import run as microfit
+        from ops.review import files as checkpoints
+
+        args, manifests = self.experiment()
+        args.steps = 0
+        metrics = {g: dict(cer=1.0, blank_fraction=1.0) for g in p.GROUPS}
+        with patch.object(p, "validate", return_value=metrics), self.assertRaises(p.Hold):
+            p.train_stage(args, self.ui, (5, 1, 0.5), manifests, None)
+        paths = checkpoints(self.root)
+        before = [p.digest(path) for path in paths.values()]
+        with self.assertRaisesRegex(ValueError, "independent"):
+            microfit(self.root, paths, "cpu", steps=1)
+        groups = [[p.feature(self.root, r)] * 2 for r in p.groups_from(manifests[1])]
+        with patch("ops.microfit.sample", return_value=groups):
+            microfit(self.root, paths, "cpu", steps=2)
+        self.assertEqual(before, [p.digest(path) for path in paths.values()])
+
     def test_advance(self):
         args, files = self.experiment()
         args.steps = 0

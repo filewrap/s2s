@@ -165,6 +165,11 @@ def main():
         action="store_true",
         help="Also show private transcript pairs. Keep output private.",
     )
+    parser.add_argument(
+        "--microfit",
+        action="store_true",
+        help="Train an in-memory copy on six training clips for at most 200 updates.",
+    )
     args = parser.parse_args()
     torch.set_num_threads(2)
     with TemporaryDirectory(prefix="s2s-check-") as tmp:
@@ -180,7 +185,13 @@ def main():
             root, paths = args.work, files(args.work)
         if not all(p.is_file() for p in paths.values()):
             raise SystemExit("Missing local weights. Use --drive.")
-        review(root, paths, "cuda" if torch.cuda.is_available() else "cpu", args.examples)
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        if args.microfit:
+            from ops.microfit import run
+
+            run(root, paths, device)
+        else:
+            review(root, paths, device, args.examples)
 
 
 if __name__ == "__main__":
