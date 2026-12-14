@@ -1,3 +1,3 @@
 # Colab checkpoints
 
-This public branch stores the latest ASR and TTS pilot state for filewrap/s2s. Start with the notebook on [main](https://github.com/filewrap/s2s). Use only the original open pilot data. Never push personal recordings, secrets or private datasets here.
+This branch stores the latest two public pilot states, initially ASR 1600 and TTS 40. See [the notebook and data credits on main](https://github.com/filewrap/s2s). Only use this branch for checkpoints trained on the original public pilot. Keep private recordings, personal data and credentials out of this repository.
