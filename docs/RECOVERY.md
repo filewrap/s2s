@@ -67,3 +67,31 @@ RUN='owner/notebook-slug'
 ```
 
 RUN में अपनी लिस्ट का सही नाम भरें। लॉग देखने से नया रन शुरू नहीं होता। Draft के लिए Sheet इस्तेमाल करें। VPS पर login से ChatGPT को shell access नहीं मिलता। कोई नया controller, Tailscale tunnel या cron इस सेल से नहीं लगाया जाता।
+
+## 2175 पर REVIEW मिलने के बाद
+
+जब मूल step 725 और recovery का verified और best step 2175 हो, तो उसी private Kaggle notebook में **केवल यह नई सेल** चलाएँ। पहले की training, repair या daily सेल साथ में न चलाएँ। Internet और वही तीन Secrets चाहिए।
+
+```python
+import importlib.util, subprocess, sys, tempfile
+if not importlib.util.find_spec("googleapiclient"):
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "google-api-python-client>=2.130,<3"])
+with tempfile.TemporaryDirectory() as src:
+    subprocess.check_call(["git", "clone", "-q", "--depth=1", "https://github.com/filewrap/s2s.git", src])
+    subprocess.check_call([sys.executable, "-u", "-m", "ops.decode_check"], cwd=src)
+```
+
+यह जाँच recovery के 5-best.pt और डेटा की पहचान मिलाती है। स्थानीय कॉपी न मिले तो Drive से अस्थायी कॉपी लेती है। कोई ट्रेनिंग, अपलोड, Sheet अपडेट या प्रमोशन नहीं होता। प्रगति और परिणाम सेल में दिखेंगे। निजी टेक्स्ट और लिंक छापने की ज़रूरत नहीं है।
+
+हर समूह की 24 ट्रेनिंग क्लिप पर blank और space के log scores घटाकर 11 विकल्प आज़माए जाते हैं। इनसे चुने गए एक विकल्प की तुलना सामान्य greedy decoding से उन्हीं 96 dev क्लिप पर होती है जो recovery में इस्तेमाल हुई थीं। ये नए स्वतंत्र टेस्ट डेटा नहीं हैं। deleted, replaced और inserted एक न्यूनतम दूरी वाले मिलान में छूटे, बदले और अतिरिक्त चिह्न हैं। इनका योग राउंडिंग से पहले CER है।
+
+| अंतिम संकेत | अगला निर्णय |
+|---|---|
+| DECODE_GAIN | औसत CER कम से कम 2 अंक सुधरा और कोई समूह 1 अंक से अधिक नहीं बिगड़ा। इसी सेटिंग को अलग ऑडियो पर जाँचें। |
+| MIXED | औसत सुधरा पर किसी समूह को नुकसान हुआ। साझा सेटिंग अभी लागू न करें। |
+| NO_CLEAR_GAIN | औसत सुधार 2 अंक से कम है। इसी बदलाव को दोहराने से बचें। ट्रेन और dev की त्रुटियाँ और पिछले चार epoch का रुझान देखकर अगला प्रयोग तय करें। |
+| BASELINE_MISMATCH | किसी समूह का मूल CER सेव हुए मान से 0.5 अंक से अधिक अलग है। पहले परिणाम दोबारा मिलने की जाँच करें। |
+| BUSY | सक्रिय रन के पूरा होने का इंतज़ार करें। |
+| SOURCE_MISMATCH या DATA_MISMATCH | जाँच रोकें। मूल और recovery फ़ाइलें सुरक्षित रखें। सही खाता और पिछला status जाँचें। |
+
+ये सीमाएँ तुलना में मदद करती हैं। कोई भी परिणाम अपने आप S3.3 की अनुमति नहीं देता।
