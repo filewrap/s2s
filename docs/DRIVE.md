@@ -2,6 +2,32 @@
 
 पहले CPU से डेटा बनाना है। फिर GPU पर पहली जाँच करनी है। उसके बाद चाहें तो तीन दिन तक रोज़ एक तय समय पर CPU से ट्रेनिंग आगे बढ़ा सकते हैं। हर बार वही निजी Drive फ़ोल्डर और **S2S Live** वाली Google Sheet इस्तेमाल होगी। किसी VPS की ज़रूरत नहीं है।
 
+## GPU पर FLAC files 0 या Missing S3.2 checkpoint
+
+पुरानी सेल `--drive` के बिना केवल उसी session की फाइलें देखती है। CPU पर Prepared का अर्थ है कि स्थानीय डेटा तैयार है। GPU पर पहली ट्रेनिंग शुरू होने से पहले saved step खाली होना सामान्य है। नीचे के **एक ही cell** से CPU तैयारी और GPU restore करें। पुरानी cells साथ में न चलाएँ।
+
+1. Accelerator **None**, Internet **On**, Persistence **Files only** रखें। नीचे दिए गए तीनों Secrets को इसी private notebook में enable करें। Refresh token की value या उसके साथ मिला पूरा वैध JSON पढ़ा जा सकता है। Access token अलग से नहीं चाहिए।
+2. यह सेल चलाएँ। डेटा पहले से Drive पर है तो वह वापस आएगा। वरना CPU पर फिर तैयार होकर upload होगा। सिर्फ़ `Drive + Sheets OK` पर GPU न चुनें। **GPU READY** का इंतज़ार करें।
+3. T4 चुनें और यही सेल फिर चलाएँ। तैयार डेटा मिलने पर पहला परीक्षण अधिकतम 100 स्टेप चलेगा। अगली बार उसी सेल से checkpoint वापस आएगा। अगर अभी CPU वाली तैयारी अधूरी थी तो GPU को बंद करके पहले उसे पूरा करें।
+
+```python
+!if [ -d /kaggle/working/s2s/.git ]; then git -C /kaggle/working/s2s pull --ff-only; else git clone --depth 1 https://github.com/filewrap/s2s.git /kaggle/working/s2s; fi
+%run /kaggle/working/s2s/ops/kaggle.py --connect
+```
+
+| अंतिम संदेश | क्या जाँचें |
+|---|---|
+| SECRET_UNAVAILABLE | Add-ons → Secrets में बताए गए नाम की अनुमति इसी notebook को दें। |
+| MISSING_FIELD या ACCESS_TOKEN | केवल refresh_token की value रखें। पुराना Access Token कॉपी करने की ज़रूरत नहीं है। |
+| OAUTH_GRANT | उसी Web client से नया refresh token लें। |
+| OAUTH_CLIENT | Client ID और Client secret एक ही Web client के हों। |
+| OAUTH_SCOPE | उसी खाते में drive.file scope की अनुमति दें। |
+| SHEETS_403 या DRIVE_403 | उसी Google Cloud प्रोजेक्ट में संबंधित API और अनुमति जाँचें। |
+| DEPENDENCY | पहले `%pip install -q google-api-python-client google-auth-httplib2` चलाएँ। |
+| NO_DRIVE_DATA | Accelerator None पर इसी सेल से डेटा सेव करें। |
+
+मदद के लिए केवल `S2S ERROR` वाली लाइन भेजें। टोकन, JSON या private URLs साझा न करें। नीचे दिए गए अलग-अलग commands विशेष जाँच के लिए हैं।
+
 ## मौजूदा notebook में प्रगति रुकी है
 
 **Preparing** का मतलब डेटा जाँच है। उस समय Step, Loss और Saved step खाली रहेंगे। एक बार CPU 0% दिखना निर्णायक नहीं है। अगर पुरानी सेल में दस मिनट से क्लिप, डिस्क और गतिविधि तीनों में कोई बदलाव नहीं हो रहा है तो एक बार **Cancel Run** दबाएँ। पहले सेल रुकने दें। Session को reset या delete न करें। Settings में **Internet On**, **Persistence → Files only**, **Accelerator → None** और notebook को **Private** रखें।
