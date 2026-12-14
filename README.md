@@ -4,6 +4,10 @@
 
 हमारा लक्ष्य है हिंदी, Hinglish और English सुनकर हिंदी या Hinglish में जवाब देना। दो हिंदी आवाज़ों के लिए शुरुआती acoustic model है। अभी खुली बातचीत और स्पष्ट synthesized speech बाकी हैं।
 
+## एक अकाउंट पर Kaggle
+
+**[Kaggle में S3.2 शुरू करें](docs/KAGGLE.md)** · पहले CPU से डेटा तैयार करें। फिर उसी private notebook में GPU पर 100 स्टेप और उसके बाद checkpoint से आगे चलाएँ। प्रगति notebook में दिखेगी। ZIP या VPS की ज़रूरत नहीं है।
+
 ## S3.2–S3.5 · लगातार GPU ट्रेनिंग
 
 **[सेटअप और रिकवरी गाइड](docs/CONTINUOUS.md)** · [फ़ोन और डेस्कटॉप के डैशबोर्ड की झलक](docs/training-dashboard.png)
