@@ -4,6 +4,12 @@
 
 हमारा लक्ष्य है हिंदी, Hinglish और English सुनकर हिंदी या Hinglish में जवाब देना। दो हिंदी आवाज़ों के लिए शुरुआती acoustic model है। अभी खुली बातचीत और स्पष्ट synthesized speech बाकी हैं।
 
+## Kaggle और Google Drive
+
+**[रुकी हुई सेल, Drive सेटअप और रिकवरी](docs/DRIVE.md)** · [पहली जाँच](notebooks/kaggle_drive.ipynb) · [तीन दिन की CPU ट्रेनिंग](notebooks/kaggle_daily.ipynb)
+
+निजी Google Sheet से प्रगति देखें और B2 में PAUSE लिखकर worker रोकें। एक बार अपने खाते की अनुमति देना ज़रूरी है। Kaggle का quota और session सीमा लागू रहेंगी।
+
 ## एक अकाउंट पर Kaggle
 
 **[Kaggle में S3.2 शुरू करें](docs/KAGGLE.md)** · पहले CPU से डेटा तैयार करें। फिर उसी private notebook में GPU पर 100 स्टेप और उसके बाद checkpoint से आगे चलाएँ। प्रगति notebook में दिखेगी। ZIP या VPS की ज़रूरत नहीं है।

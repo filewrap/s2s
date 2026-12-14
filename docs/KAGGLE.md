@@ -2,6 +2,8 @@
 
 [Private notebook बनाएँ](https://www.kaggle.com/code/new) और इसी notebook में हर बार **Edit** खोलें। कोई ZIP, GitHub token या VPS नहीं चाहिए। यह interactive session के लिए है। [GPU का बचा कोटा](https://www.kaggle.com/docs/efficient-gpu-usage) Settings में देखें। कई दिन चलने वाले systemd installer की यहाँ ज़रूरत नहीं है।
 
+**निजी Drive बैकअप, लाइव Google Sheet, पहले से चल रही पुरानी सेल को अपडेट करने या तीन दिन का CPU schedule लगाने के लिए [यह गाइड खोलें](DRIVE.md)।** नीचे का तरीका केवल स्थानीय Files only वाला है।
+
 ## 1 · पहले डेटा तैयार करें
 
 Settings में **Internet → On**, **Persistence → Files only** और **Accelerator → None** रखें। पहली बार 5 घंटे के लिए लगभग 3.64 GB सार्वजनिक डेटा डाउनलोड होगा। नीचे का cell चलाएँ।
