@@ -2,6 +2,16 @@
 
 पहले CPU से डेटा बनाना है। फिर GPU पर पहली जाँच करनी है। उसके बाद चाहें तो तीन दिन तक रोज़ एक तय समय पर CPU से ट्रेनिंग आगे बढ़ा सकते हैं। हर बार वही निजी Drive फ़ोल्डर और **S2S Live** वाली Google Sheet इस्तेमाल होगी। किसी VPS की ज़रूरत नहीं है।
 
+## ऑडियो ZIP पर RedirectMissingLocation आए तो
+
+पहले वाली 8 MiB फ़ाइल एक हिस्से में चली जाती थी। बड़ी फ़ाइल के बीच में Drive का HTTP 308 अगले हिस्से का संकेत है। पुराने क्लाइंट ने इसके लिए Location माँगी थी। अब Google का HTTP क्लाइंट यह जवाब संभालता है। उसी निजी notebook में नीचे की सेल चलाएँ। स्थानीय ऑडियो और Secrets वैसे ही रखें।
+
+```python
+!git -C /kaggle/working/s2s pull --ff-only && python -u /kaggle/working/s2s/ops/kaggle.py --repair
+```
+
+पहले warmup.bin पर 4 / 8 MiB और फिर SHA-256 OK आएगा। हर ZIP का प्रतिशत और जाँच अलग दिखेगी। अधूरी ZIP का अपलोड शुरुआत से हो सकता है। पूरे बैकअप की पुष्टि **S2S READY** से करें। BUSY आए तो दूसरे सक्रिय रन को पूरा होने दें। पिछले रन के अचानक रुकने पर उसका लॉक 30 मिनट तक रह सकता है।
+
 ## RefreshError आने पर
 
 **[FLAC files 0 के लिए दस अलग-अलग सेल](RESCUE.md)** · पहले `--local` से ऑडियो बनाएँ। Drive की जाँच अलग कर सकते हैं।
@@ -98,7 +108,7 @@ https://www.googleapis.com/auth/drive.file
 %run /kaggle/working/s2s/ops/kaggle.py --drive-test
 ```
 
-इससे निजी **S2S-Kaggle-v1** फ़ोल्डर और **S2S Live** Sheet बनेंगे। 8 MiB की random फ़ाइल upload होगी। उसे download करके SHA-256 जाँचेगा और अपनी test फ़ाइल हटाएगा। Drive में जगह, transfer speed और दो links दिखेंगे। **Drive + Sheets OK** मिलने पर अगली सेल चलाएँ। अगर googleapiclient उपलब्ध नहीं हो तो पहले `%pip install -q "google-api-python-client>=2.130,<3"` चलाएँ।
+इससे निजी **S2S-Kaggle-v1** फ़ोल्डर और **S2S Live** Sheet बनेंगे। 8 MiB की random फ़ाइल 4 MiB के दो हिस्सों में upload होगी। उसे download करके SHA-256 जाँचेगा और अपनी test फ़ाइल हटाएगा। Drive में जगह, transfer speed और दो links दिखेंगे। **Drive + Sheets OK** मिलने पर अगली सेल चलाएँ। अगर googleapiclient उपलब्ध नहीं हो तो पहले `%pip install -q "google-api-python-client>=2.130,<3"` चलाएँ।
 
 ```python
 %run /kaggle/working/s2s/ops/kaggle.py --drive

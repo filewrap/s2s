@@ -95,6 +95,8 @@ def refresh_google(creds, request):
 
 
 def describe(exc, phase):
+    if type(exc).__name__ == "RedirectMissingLocation":
+        return "S2S ERROR · DRIVE_REDIRECT · Update s2s and rerun in a fresh Python process. Keep local data and secrets."
     if isinstance(exc, SetupIssue):
         return "S2S ERROR · " + str(exc)
     # Use fixed strings only. HTTP failures may contain file IDs, token data or URLs.
@@ -134,7 +136,11 @@ def describe(exc, phase):
         ("insufficientpermissions", "OAUTH_SCOPE · Check drive.file and file access."),
         ("storagequotaexceeded", "DRIVE_STORAGE · Check free Drive space."),
         ("ratelimitexceeded", "RATE_LIMIT · Retry later."),
-        ("checksum mismatch", "TRANSFER_HASH · Check connection and retry before using GPU."),
+        (
+            "drive upload made no progress",
+            "UPLOAD_STALLED · Check Internet and retry the upload. Keep local files.",
+        ),
+        ("checksum mismatch", "TRANSFER_HASH · Check connection and retry the transfer."),
         (
             "another run holds",
             "BUSY · Check S2S Live. A stopped session may retain its lease for 30 minutes.",

@@ -36,7 +36,7 @@ class Cloud:
         from google.oauth2.credentials import Credentials
         from google_auth_httplib2 import AuthorizedHttp, Request
         from googleapiclient.discovery import build
-        from httplib2 import Http
+        from googleapiclient.http import build_http
 
         print("Checking Kaggle secrets…", flush=True)
         secret = credentials()
@@ -49,7 +49,10 @@ class Cloud:
             scopes=[SCOPE],
         )
         print("Secrets read · checking Google OAuth…", flush=True)
-        transport = Http(timeout=90)
+        # Google's transport lets next_chunk read 308 Resume Incomplete + Range.
+        # A plain httplib2.Http treats 308 as a redirect and expects Location.
+        transport = build_http()
+        transport.timeout = 90
         refresh_google(creds, Request(transport))
         print("OAuth OK · checking Drive…", flush=True)
         http = AuthorizedHttp(creds, http=transport)
@@ -194,11 +197,11 @@ class Cloud:
     def id(self):
         return execute(self.files.generateIds(count=1, space="drive"))["ids"][0]
 
-    def put(self, path, existing=None):
+    def put(self, path, existing=None, *, chunk_size=8 * MIB):
         from googleapiclient.http import MediaFileUpload
 
         media = MediaFileUpload(
-            str(path), mimetype="application/octet-stream", chunksize=8 * MIB, resumable=True
+            str(path), mimetype="application/octet-stream", chunksize=chunk_size, resumable=True
         )
         fields = "id,sha256Checksum,size"
         if existing:
@@ -207,12 +210,29 @@ class Cloud:
             req = self.files.create(
                 body=dict(name=path.name, parents=[self.root]), media_body=media, fields=fields
             )
+        size = path.stat().st_size
         result = None
-        while result is None:
-            _, result = req.next_chunk(num_retries=3)
-        if result["sha256Checksum"] != sha(path):
+        last = stalled = 0
+        try:
+            while result is None:
+                progress, result = req.next_chunk(num_retries=3)
+                if result is not None:
+                    break
+                sent = progress.resumable_progress
+                stalled = stalled + 1 if sent <= last else 0
+                if stalled >= 3:
+                    raise RuntimeError("Drive upload made no progress.")
+                print(
+                    f"{path.name} · {sent / MIB:.1f} / {size / MIB:.1f} MiB · {min(sent / size, 0.999):.1%}",
+                    flush=True,
+                )
+                last = sent
+        finally:
+            media.stream().close()
+        if int(result["size"]) != size or result["sha256Checksum"] != sha(path):
             raise RuntimeError("Drive upload checksum mismatch.")
-        self.sent += int(result["size"])
+        self.sent += size
+        print(f"{path.name} · 100% · SHA-256 OK", flush=True)
         return dict(id=result["id"], sha=result["sha256Checksum"], size=int(result["size"]))
 
     def get(self, entry, path):
@@ -252,7 +272,8 @@ class Cloud:
             test = Path(tmp) / "warmup.bin"
             test.write_bytes(os.urandom(8 * MIB))
             start = time.monotonic()
-            item = self.put(test)
+            # Exercise a real intermediate 308 even though the probe is just 8 MiB.
+            item = self.put(test, chunk_size=4 * MIB)
             mid = time.monotonic()
             self.get(item, Path(tmp) / "readback.bin")
             end = time.monotonic()
