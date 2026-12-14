@@ -281,6 +281,18 @@ class Cloud:
             print(
                 f"8 MiB SHA-256 OK · up {8 / (mid - start):.2f} MiB/s · down {8 / (end - mid):.2f} MiB/s"
             )
+        self.ensure_state()
+        state = self.read()
+        print("Drive state OK · checking Google Sheets…", flush=True)
+        if not self.command() and not state.get("hours"):
+            self.cells("A2", [["Edit RUN / PAUSE", "RUN"]])
+        self.format_board()
+        if not state.get("expires", 0) > time.time():
+            self.report({"state": "Drive ready", "message": "Warm-up passed"}, state.get("step", 0))
+        print("Drive + Sheets OK", flush=True)
+        return state
+
+    def ensure_state(self):
         q = f"trashed=false and '{self.root}' in parents"
         listing = execute(self.files.list(q=q, fields="files(id,name)", pageSize=1000))["files"]
         if not any(x["name"] == "state.json" for x in listing):
@@ -296,15 +308,6 @@ class Cloud:
                     body=dict(name="state.json", parents=[self.root]), media_body=initial
                 )
             )
-        state = self.read()
-        print("Drive state OK · checking Google Sheets…", flush=True)
-        if not self.command() and not state.get("hours"):
-            self.cells("A2", [["Edit RUN / PAUSE", "RUN"]])
-        self.format_board()
-        if not state.get("expires", 0) > time.time():
-            self.report({"state": "Drive ready", "message": "Warm-up passed"}, state.get("step", 0))
-        print("Drive + Sheets OK", flush=True)
-        return state
 
     def acquire(self):
         # Pre-generated IDs make concurrent creation fail with HTTP 409.

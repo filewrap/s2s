@@ -214,6 +214,7 @@ def supervise(work, cmd, hours, env, cloud, state):
     started = time.time()
     end = started + hours * 3600
     next_sync = next_report = 0
+    recovery = "voice.recovery" in cmd
     tries = failures = 0
     requested = False
     while True:
@@ -255,7 +256,17 @@ def supervise(work, cmd, hours, env, cloud, state):
                             detail,
                             flush=True,
                         )
-                        next_report = now + (15 if preparing and not cloud else 60)
+                        if recovery and d.get("valid"):
+                            n, cer, metrics = d["valid"][-1]
+                            empty = sum(v["empty"] for v in metrics.values())
+                            print(
+                                f"Validation step {n} · CER {cer:.2%} · empty {empty}/96",
+                                flush=True,
+                            )
+                            d["message"] += f" · dev CER {cer:.2%} · empty {empty}/96"
+                        next_report = now + (
+                            30 if recovery else 15 if preparing and not cloud else 60
+                        )
                         if cloud:
                             try:
                                 cloud.publish(state)
@@ -270,7 +281,7 @@ def supervise(work, cmd, hours, env, cloud, state):
                                     and "--prepare-only" not in cmd
                                 ):
                                     upload_weights(work, cloud, state)
-                                    next_sync = time.time() + 900
+                                    next_sync = time.time() + (300 if recovery else 900)
                                 failures = 0
                             except Exception as exc:
                                 failures += 1

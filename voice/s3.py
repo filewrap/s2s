@@ -23,15 +23,25 @@ def distance(ref, hyp):
 
 
 @torch.inference_mode()
-def scores(model, groups, device):
+def scores(model, groups, device, *, diagnostics=False):
     model.eval()
     result = {}
     for name, items in zip(LANGS, groups, strict=True):
         wrong = words = bad_chars = chars = blanks = frames = exact = 0
         examples = []
+        losses = []
+        space_frames = 0
         for x, ids, _ in items:
             out, _ = model(x[None].to(device), torch.tensor([len(x)], device=device))
+            if diagnostics:
+                losses.append(
+                    torch.nn.functional.ctc_loss(
+                        out.transpose(0, 1), ids.to(device), [out.size(1)], [len(ids)]
+                    ).item()
+                )
             path = out[0].argmax(-1).tolist()
+            if diagnostics:
+                space_frames += path.count(SYMBOLS.index(" "))
             ref = "".join(SYMBOLS[i] for i in ids.tolist())
             hyp = greedy(path)
             wrong += distance(ref.split(), hyp.split())
@@ -50,6 +60,17 @@ def scores(model, groups, device):
             blank_fraction=blanks / frames,
             examples=examples,
         )
+        if diagnostics:
+            texts = [e["decoded"] for e in examples]
+            emitted = "".join(texts)
+            result[name].update(
+                loss=sum(losses) / len(items),
+                empty=texts.count(""),
+                length_ratio=len(emitted) / chars,
+                space_frames=space_frames / frames,
+                spaces=emitted.count(" ") / max(1, len(emitted)),
+                symbols=len(set(emitted) - {" "}),
+            )
     return result
 
 
