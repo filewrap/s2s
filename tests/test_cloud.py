@@ -131,3 +131,13 @@ class RecoveryTests(unittest.TestCase):
             pool.ingest("hi_in", "hi_in", {}, lambda *a: None)
             self.assertEqual(pool.db.execute("SELECT accepted FROM done").fetchone(), (151,))
             self.assertEqual(pool.db.execute("SELECT count(*) FROM clips").fetchone(), (151,))
+
+            paths = list((self.a / "clips").glob("*/*.flac"))
+            self.assertEqual(len(paths), 151)
+            expected = sha(paths[0])
+            paths[0].unlink()
+            paths[1].write_bytes(b"")
+            pool.recover_missing(lambda *a: None)
+            self.assertEqual(sha(paths[0]), expected)
+            self.assertGreater(paths[1].stat().st_size, 0)
+            self.assertEqual(pool.db.execute("SELECT count(*) FROM clips").fetchone(), (151,))

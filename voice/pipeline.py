@@ -474,6 +474,8 @@ def run(a, ui):
                 )
     prior = None
     pool = Pool(a.work)
+    if a.prepare_only and a.until == 5:
+        pool.recover_missing(ui.intake)
     for phase in PLAN:
         hours = phase[0]
         if hours > a.until:

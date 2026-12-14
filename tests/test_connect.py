@@ -123,6 +123,7 @@ class ConnectTests(unittest.TestCase):
             patch("ops.snapshots.restore_data"),
             patch("ops.snapshots.restore_weights"),
             patch("ops.snapshots.upload_weights"),
+            patch("ops.local_data.audit"),
             patch("ops.kaggle.supervise", return_value={"state": "Prepared"}) as worker,
             redirect_stdout(io.StringIO()) as out,
         ):
@@ -138,6 +139,52 @@ class ConnectTests(unittest.TestCase):
             hardware.assert_not_called()
             self.assertIn("--prepare-only", worker.call_args.args[1])
             self.assertIn("S2S READY", out.getvalue())
+
+    def test_local_then_rejected_oauth(self):
+        for mode in ["--local", "--repair"]:
+            with (
+                self.subTest(mode=mode),
+                tempfile.TemporaryDirectory() as temp,
+                patch.object(kaggle, "WORK", Path(temp)),
+                patch.object(sys, "argv", ["kaggle.py", mode]),
+                patch("ops.cloud.Cloud", side_effect=SetupIssue("OAUTH_CLIENT_TYPE")) as cloud,
+                patch("ops.kaggle.supervise") as worker,
+                patch("ops.local_data.audit") as audit,
+                redirect_stdout(io.StringIO()),
+            ):
+
+                def prepare(work, cmd, hours, env, drive, state):
+                    self.assertIn("--prepare-only", cmd)
+                    self.assertIsNone(drive)
+                    cloud.assert_not_called()
+                    self.assertNotIn("S2S_REFRESH_TOKEN", env)
+                    (work / "status.json").write_text('{"state":"Prepared"}')
+                    (work / "sample.flac").touch()
+                    return {"state": "Prepared"}
+
+                worker.side_effect = prepare
+                if mode == "--local":
+                    kaggle.entry()
+                    cloud.assert_not_called()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "OAUTH_CLIENT_TYPE"):
+                        kaggle.entry()
+                worker.assert_called_once()
+                audit.assert_called_once()
+                self.assertTrue((Path(temp) / "sample.flac").exists())
+
+    def test_no_backup_if_paused(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(kaggle, "WORK", Path(temp)),
+            patch.object(sys, "argv", ["kaggle.py", "--repair"]),
+            patch("ops.cloud.Cloud") as cloud,
+            patch("ops.kaggle.supervise", return_value={"state": "Paused"}),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            kaggle.entry()
+            cloud.assert_not_called()
+            self.assertIn("LOCAL PAUSED", out.getvalue())
 
     def test_refresh_redaction(self):
         from types import SimpleNamespace

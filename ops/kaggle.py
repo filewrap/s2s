@@ -161,14 +161,50 @@ def diagnostic(work):
         "· saved step",
         d.get("saved_step"),
     )
-    print("FLAC files:", sum(1 for _ in (work / "clips").glob("*/*.flac")))
+    print("FLAC files:", clip_count(work))
+    if d.get("state") == "Error":
+        print(worker_hint(work))
+    for path in sorted((work / "cache" / "train").glob("*.parquet*")):
+        try:
+            print(path.name, f"{path.stat().st_size / 1e6:.1f} MB")
+        except FileNotFoundError:
+            pass  # The worker can rename a completed download during inspection.
+
+
+def worker_hint(work):
+    # Never echo raw exceptions, HTTP URLs or user environment values.
+    log = work / "worker.log"
+    if log.is_file():
+        with log.open("rb") as f:
+            f.seek(max(0, log.stat().st_size - 4096))
+            tail = f.read().decode(errors="ignore").strip().splitlines()
+        last = tail[-1].lower() if tail else ""
+        for signal, hint in (
+            ("modulenotfounderror", "DEPENDENCY · check requirements.txt"),
+            ("no space left", "DISK · check the working directory"),
+            ("sha256 mismatch", "DOWNLOAD · checksum mismatch, retry --local"),
+            ("incomplete download", "DOWNLOAD · interrupted, retry --local"),
+            ("httperror", "HTTP · check Kaggle Internet and source availability"),
+            ("urlerror", "NETWORK · check Kaggle Internet and DNS"),
+            ("timed out", "TIMEOUT · retry --local"),
+        ):
+            if signal in last:
+                return hint
+    return "Check worker.log privately."
+
+
+def clip_count(work):
+    return sum(1 for _ in (work / "clips").glob("*/*.flac"))
 
 
 def supervise(work, cmd, hours, env, cloud, state):
     try:
+        from IPython import get_ipython
         from IPython.display import HTML, display
 
-        view = display(HTML(panel({"state": "Starting"})), display_id=True)
+        view = (
+            display(HTML(panel({"state": "Starting"})), display_id=True) if get_ipython() else None
+        )
     except ImportError:
         view = None
 
@@ -205,17 +241,21 @@ def supervise(work, cmd, hours, env, cloud, state):
                     if proc.poll() is not None:
                         break
                     if now >= next_report:
+                        preparing = "--prepare-only" in cmd
+                        detail = (
+                            f"FLAC {clip_count(work)}"
+                            if preparing
+                            else f"step {d.get('step', 0)} · saved {d.get('saved_step')}"
+                        )
                         print(
                             time.strftime("%H:%M:%S UTC", time.gmtime()),
                             d.get("state"),
                             d.get("message", ""),
-                            "· step",
-                            d.get("step", 0),
-                            "· saved",
-                            d.get("saved_step"),
+                            "·",
+                            detail,
                             flush=True,
                         )
-                        next_report = now + 60
+                        next_report = now + (15 if preparing and not cloud else 60)
                         if cloud:
                             try:
                                 cloud.publish(state)
@@ -252,6 +292,7 @@ def supervise(work, cmd, hours, env, cloud, state):
         if requested or (proc.returncode == 0 and not stalled):
             return d
         if tries >= 2 or time.time() >= end - 150:
+            print(worker_hint(work), flush=True)
             raise RuntimeError(f"Worker stopped. Check {log} privately before resuming.")
         tries += 1
         print("Restart", tries, "of 2 from the latest local save", flush=True)
@@ -302,7 +343,14 @@ def run(work, args, gpu, drive, state):
     else:
         env.pop("HF_TOKEN", None)
     try:
-        d = supervise(work, cmd, args.hours, env, drive, state)
+        if drive and getattr(args, "repair", False):
+            # The local phase already completed under this same supervisor lock.
+            from ops.local_data import audit
+
+            audit(work)
+            d = status(work)
+        else:
+            d = supervise(work, cmd, args.hours, env, drive, state)
     except KeyboardInterrupt:
         if drive and train:
             upload_weights(work, drive, state)
@@ -330,11 +378,17 @@ def run(work, args, gpu, drive, state):
         drive.report(d, state.get("step", 0))
         print("Drive verified · saved step", state.get("step", 0))
     print(d.get("state"), "·", d.get("message"))
-    if d.get("state") == "Prepared" and not getattr(args, "repair", False):
+    if d.get("state") == "Prepared" and not (
+        getattr(args, "repair", False) or getattr(args, "local", False)
+    ):
         print("Select GPU and run the same cell again.")
     if d.get("saved_step"):
         print("Local step", d["saved_step"], "·", work / "weights")
-        print("For time or benchmark pauses use --resume. Review quality holds before restarting.")
+        if train:
+            print(
+                "For time or benchmark pauses use --resume. Review quality holds before restarting."
+            )
+    return d
 
 
 def main():
@@ -343,7 +397,24 @@ def main():
     parser.add_argument("--until", type=int, choices=[5, 25], default=5)
     for flag in ["resume", "drive", "drive-test", "daily", "status", "connect", "repair"]:
         parser.add_argument("--" + flag, action="store_true")
+    rescue = parser.add_mutually_exclusive_group()
+    for flag in ["local", "audit", "secrets-check"]:
+        rescue.add_argument("--" + flag, action="store_true")
     args = parser.parse_args()
+    if args.local or args.audit or args.secrets_check:
+        if any(
+            (
+                args.drive,
+                args.daily,
+                args.resume,
+                args.connect,
+                args.status,
+                args.drive_test,
+                args.repair,
+                args.until != 5,
+            )
+        ):
+            parser.error("Use one S3.2 recovery action at a time.")
     if args.repair:
         if (
             args.connect
@@ -366,9 +437,15 @@ def main():
     if not 0.05 < args.hours <= 11:
         parser.error("Choose more than three minutes and at most eleven hours.")
     sys.path.insert(0, str(ROOT))
-    import torch
+    if args.secrets_check:
+        from ops.connection import credentials
+
+        credentials()
+        print("Secrets readable · format OK · Google authorization not tested")
+        return
 
     from ops.cloud import Cloud
+    from ops.local_data import audit
 
     with (WORK / "supervisor.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -377,16 +454,33 @@ def main():
         if args.drive_test:
             Cloud(setup=True).probe()
             return
-        # Repair must run in place even if the notebook's hardware selector is inaccessible.
+        if args.audit:
+            audit(WORK)
+            return
+        if args.local or args.repair:
+            print("S3.2 · preparing local audio · Drive is not required", flush=True)
+            local = run(WORK, args, False, None, {})
+            if local.get("state") != "Prepared":
+                print(
+                    "LOCAL PAUSED · check the message above. Drive was not contacted.", flush=True
+                )
+                return
+            audit(WORK)
+            if args.local:
+                return
+            print("Local files ready · trying Drive backup now", flush=True)
+        import torch
+
         gpu = not args.repair and torch.cuda.is_available()
         if args.connect:
             diagnostic(WORK)
-            print(
-                "GPU · restore before training"
-                if gpu
-                else "CPU · verify Drive, prepare and back up data",
-                flush=True,
-            )
+            if not args.repair:
+                print(
+                    "GPU · restore before training"
+                    if gpu
+                    else "CPU · verify Drive, prepare and back up data",
+                    flush=True,
+                )
             drive = Cloud(setup=not gpu)
             if not gpu:
                 drive.probe()
@@ -432,9 +526,7 @@ def main():
                     else:
                         print("GPU READY · Select T4 and run this same cell again.", flush=True)
                 else:
-                    print(
-                        "Stay on CPU. Check the PAUSE command and preparation status.", flush=True
-                    )
+                    print("Backup not confirmed. Check PAUSE and preparation status.", flush=True)
         except BaseException as exc:
             if drive:
                 try:
@@ -455,7 +547,8 @@ def main():
 
 def entry():
     if not any(
-        x in sys.argv for x in ("--connect", "--drive", "--drive-test", "--daily", "--repair")
+        x in sys.argv
+        for x in ("--secrets-check", "--connect", "--drive", "--drive-test", "--daily", "--repair")
     ):
         return main()
     try:
@@ -471,7 +564,7 @@ def entry():
 if __name__ == "__main__":
     # %run may share a kernel with an older checkout even after a successful git pull.
     # Refresh only this runner's helpers; leave unrelated notebook modules alone.
-    for module in ("ops.connection", "ops.cloud", "ops.snapshots"):
+    for module in ("ops.local_data", "ops.connection", "ops.cloud", "ops.snapshots"):
         sys.modules.pop(module, None)
     if "ops" in sys.modules and str(ROOT / "ops") not in getattr(
         sys.modules["ops"], "__path__", ()
@@ -480,8 +573,10 @@ if __name__ == "__main__":
     try:
         entry()
     except RuntimeError as exc:
-        if "--repair" not in sys.argv or not str(exc).startswith("S2S ERROR"):
+        if not any(
+            flag in sys.argv for flag in ("--repair", "--secrets-check", "--drive-test")
+        ) or not str(exc).startswith("S2S ERROR"):
             raise
         print(str(exc), flush=True)
-        if "IPython" not in sys.modules:
+        if "IPython" not in sys.modules or not sys.modules["IPython"].get_ipython():
             raise SystemExit(1) from None

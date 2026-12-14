@@ -139,17 +139,81 @@ class Pool:
             )
         )
 
-    def ingest(self, group, key, item, notify):
-        if self.db.execute("SELECT 1 FROM done WHERE name=?", (key,)).fetchone():
-            return
-        check_disk(self.root, 5)
-        notify(f"Downloading {key}", self.totals())
+    def obtain(self, key, item, notify):
+        cached = self.cache / (key + ".parquet")
+        present = (
+            not item.get("gated")
+            and cached.is_file()
+            and cached.stat().st_size == item.get("bytes")
+        )
+        check_disk(self.root, 3 if present else 5)
+        notify(f"Verifying cached {key}" if present else f"Downloading {key}", self.totals())
         totals = self.totals()
 
         def progress(size, total):
             notify(f"Downloading {key} · {size / 1e6:.0f} / {total / 1e6:.0f} MB", totals)
 
-        file = download(key, item, self.cache, progress)
+        return download(key, item, self.cache, progress)
+
+    def recover_missing(self, notify):
+        """Rehydrate public files from their original shard without changing the index."""
+        missing = {}
+        for key, sha in self.db.execute("SELECT source,sha FROM clips"):
+            if not re.fullmatch("[a-f0-9]{64}", sha):
+                raise Hold("Invalid clip ID in local index.")
+            path = self.root / "clips" / sha[:2] / (sha + ".flac")
+            if not path.is_file() or not path.stat().st_size:
+                missing.setdefault(key, {})[sha] = path
+        for key, wanted in missing.items():
+            source = next(
+                (
+                    (group, item)
+                    for group in ASR
+                    for name, item in sources(group)
+                    if name == key and not item.get("gated")
+                ),
+                None,
+            )
+            if source is None:
+                raise Hold("Missing private audio. Restore the matching Drive snapshot.")
+            group, item = source
+            file = self.obtain(key, item, notify)
+            totals = self.totals()
+            for i, (_, _, payload) in enumerate(rows(file, group, False)):
+                if i % 50 == 0:
+                    notify(f"Recovering {key} · {len(wanted)} missing · clip {i + 1}", totals)
+                pcm = clean_audio(payload, 16000)
+                if pcm is None:
+                    continue
+                sha = hashlib.sha256(pcm.tobytes()).hexdigest()
+                if sha in wanted:
+                    self.write_audio(wanted.pop(sha), pcm)
+                    if not wanted:
+                        break
+            if wanted:
+                raise Hold(
+                    f"Could not reproduce {len(wanted)} clips from {key}. Check the original environment."
+                )
+            if (
+                file.parent == self.cache
+                and not self.db.execute(
+                    "SELECT 1 FROM cursor_state WHERE name=?", (key,)
+                ).fetchone()
+            ):
+                file.unlink()
+
+    @staticmethod
+    def write_audio(path, pcm):
+        path.parent.mkdir(exist_ok=True, parents=True)
+        tmp = path.with_suffix(".tmp")
+        sf.write(tmp, pcm, 16000, subtype="PCM_16", format="FLAC")
+        tmp.replace(path)
+
+    def ingest(self, group, key, item, notify):
+        if self.db.execute("SELECT 1 FROM done WHERE name=?", (key,)).fetchone():
+            return
+        file = self.obtain(key, item, notify)
+        totals = self.totals()
         start, accepted = self.db.execute(
             "SELECT checked, accepted FROM cursor_state WHERE name=?", (key,)
         ).fetchone() or (0, 0)
@@ -191,10 +255,7 @@ class Pool:
                     (group, part, sha, text, len(pcm), speaker, key),
                 ).rowcount:
                     continue
-                path.parent.mkdir(exist_ok=True, parents=True)
-                tmp = path.with_suffix(".tmp")
-                sf.write(tmp, pcm, 16000, subtype="PCM_16", format="FLAC")
-                tmp.replace(path)
+                self.write_audio(path, pcm)
                 accepted += 1
             if not accepted:
                 raise Hold(f"No usable clips from {key}. Check source schema and filters.")

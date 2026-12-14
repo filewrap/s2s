@@ -75,7 +75,7 @@ def refresh_google(creds, request):
             "invalid_rapt": "OAUTH_REAUTH · Google requires a fresh sign-in.",
             "invalid_grant": "OAUTH_GRANT · Re-authorize with the original Web client and replace only S2S_REFRESH_TOKEN.",
             "invalid_client": "OAUTH_CLIENT · Check the matching client ID and client secret.",
-            "unauthorized_client": "OAUTH_CLIENT_TYPE · Verify the Web client used in OAuth Playground.",
+            "unauthorized_client": "OAUTH_CLIENT_TYPE · Google returned unauthorized_client. Test Refresh access token in Playground with the same Web client, then check the matching Kaggle secrets.",
             "invalid_scope": "OAUTH_SCOPE · Authorize only drive.file with the same client.",
             "invalid_request": "OAUTH_REQUEST · Check the OAuth client and refresh token format.",
             "access_denied": "OAUTH_DENIED · Check account consent and OAuth test users.",

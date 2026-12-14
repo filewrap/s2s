@@ -6,6 +6,8 @@
 
 ## Kaggle और Google Drive
 
+**[FLAC files 0 या OAuth error के लिए दस अलग सेल](docs/RESCUE.md)** · [रिकवरी notebook](notebooks/kaggle_rescue.ipynb)
+
 **[रुकी हुई सेल, Drive सेटअप और रिकवरी](docs/DRIVE.md)** · [पहली जाँच](notebooks/kaggle_drive.ipynb) · [तीन दिन की CPU ट्रेनिंग](notebooks/kaggle_daily.ipynb)
 
 निजी Google Sheet से प्रगति देखें और B2 में PAUSE लिखकर worker रोकें। एक बार अपने खाते की अनुमति देना ज़रूरी है। Kaggle का quota और session सीमा लागू रहेंगी।

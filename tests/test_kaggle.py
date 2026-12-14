@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ops.kaggle import command, panel
+from ops.kaggle import command, panel, worker_hint
 
 
 class KaggleSession(unittest.TestCase):
@@ -40,6 +40,22 @@ class KaggleSession(unittest.TestCase):
             command(self.work, False, 2, True, 5)
         with self.assertRaisesRegex(RuntimeError, "Data missing"):
             command(self.work, True, 2, True, 25)
+
+    def test_private_worker_hint(self):
+        (self.work / "worker.log").write_text("urllib.error.URLError: private-url")
+        hint = worker_hint(self.work)
+        self.assertIn("NETWORK", hint)
+        self.assertNotIn("private-url", hint)
+
+    def test_rescue_notebook(self):
+        location = Path(__file__).resolve().parents[1] / "notebooks/kaggle_rescue.ipynb"
+        cells = json.loads(location.read_text())["cells"]
+        code = ["".join(c["source"]) for c in cells if c["cell_type"] == "code"]
+        self.assertEqual(len(code), 10)
+        self.assertTrue(code[1].endswith("--local"))
+        self.assertTrue(code[-1].endswith("--repair"))
+        self.assertNotIn("--drive", "".join(code[:7]))
+        compile(code[6], "audio", "exec")
 
     def test_display(self):
         html = panel(dict(message="<b>test</b>", step=10, total=100, saved_step=8))
