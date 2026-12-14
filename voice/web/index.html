@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S2S · Training</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#151515;background:#fafafa;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;-webkit-tap-highlight-color:transparent}::selection{background:#222;color:white}
+header{background:white;border-bottom:1px solid #e5e5e5}
+main,nav{max-width:1180px;margin:auto;padding:0 30px}nav,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}nav{height:66px}.name,.action{display:flex;align-items:center;gap:12px}.name b{font-size:17px;letter-spacing:-.6px}.name span{padding-left:13px;border-left:1px solid #ddd}
+button{font:inherit;cursor:pointer;color:white;background:#151515;border:1px solid #151515;border-radius:8px;padding:7px 12px;font-size:12px;transition:transform .2s,opacity .2s}button:active{transform:scale(.95)}button:hover{opacity:.8}button:focus-visible{outline:2px dashed #666;outline-offset:3px}
+#reload{width:32px;height:32px;display:grid;place-items:center;padding:0;border-radius:50%}#reload.busy svg{animation:spin .65s ease}@keyframes spin{to{transform:rotate(360deg)}}#sync,small,.sub,.name span{font-size:12px;color:#686868}
+h1{font-size:31px;letter-spacing:-1.3px;margin:0 0 2px;line-height:1.22}h2{font-size:15px;letter-spacing:-.28px;margin:0;font-weight:600}.intro{margin:32px 0 24px}.badge{display:inline-flex;border:1px solid #dadada;font-size:12px;border-radius:30px;padding:6px 11px;align-items:center;gap:7px;background:#fff;font-weight:500}.badge:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}.active:before{animation:pulse 2s infinite}@keyframes pulse{50%{box-shadow:0 0 0 4px #0002}}.grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:16px;margin-bottom:16px}.box,.stats{border:1px solid #e1e1e1;background:white;border-radius:15px;min-width:0}.box{padding:21px 23px}.stages{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:21px 0}.stage{display:grid;gap:5px;color:#777}.stage b{font-size:12px;font-weight:500}.stage.now,.stage.done{color:#111}.stage.now b{font-weight:700}.bar{height:6px;background:#ededed;border-radius:2px;overflow:hidden}.stage i{background:#111;display:block;height:100%;transition:width .5s}.stage.now .bar{background:repeating-linear-gradient(120deg,#ccc 0,#ccc 1px,#eee 1px,#eee 4px)}.stage span{font-size:12px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);padding:20px 0;margin:16px 0}.stat{padding:0 23px;min-width:0}.stat+.stat{border-left:1px solid #eee}.value{font-size:27px;font-weight:550;letter-spacing:-1px;margin:4px 0 2px}.metric{font-weight:500;font-size:13px}.muted{color:#717171}.plot{height:208px;position:relative;margin-top:20px}.tabs{display:flex;background:#f3f3f3;border-radius:9px;padding:3px}.tabs button{font-weight:500;padding:5px 10px;border:none}.tabs button[aria-pressed=false]{background:none;color:#555}svg{vertical-align:middle}.plot svg{display:block;overflow:visible}#empty{position:absolute;top:43%;text-align:center;left:0;right:0;color:#787878;font-size:13px}.plot output{position:absolute;top:0;display:none;background:#141414;color:white;padding:6px 9px;font-size:12px;pointer-events:none;border-radius:6px}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:14px}th{font-size:11px;color:#727272;font-weight:500}td,th{text-align:right;padding:12px 0;border-bottom:1px solid #eee}td:first-child,th:first-child{text-align:left}#quality{margin-top:14px;color:#646464;line-height:1.6;font-size:12px}
+#message{max-width:75%;overflow-wrap:anywhere}#events{margin-top:12px}.entry,.sys{display:flex;gap:18px;padding:10px 0;border-bottom:1px solid #efefef;font-size:13px}.entry:last-child,.sys:last-child{border:0}.entry time{color:#777;font-size:12px;padding-top:1px;white-space:nowrap}.sys{justify-content:space-between}.sys span{color:#717171}.sys b{font-weight:500;text-align:right;overflow-wrap:anywhere}#machine{margin-top:12px}footer{padding:6px 0 28px;font-size:12px;color:#777}
+@media(max-width:760px){nav,main{padding:0 15px}nav{height:55px}.intro{margin:23px 0 18px}h1{font-size:25px}.grid{grid-template-columns:1fr;gap:12px;margin-bottom:12px}.box{padding:17px 15px}.stats{grid-template-columns:1fr 1fr;gap:17px 0;margin:12px 0;padding:16px 0}.stat{padding:0 15px}.stat:nth-child(3){border-left:none}.value{font-size:23px}.stages{gap:5px;margin:17px 0}.stage span,.stage b,.sub,small,#sync{font-size:11px}.name{gap:8px}.name span{padding-left:8px}.badge{font-size:11px;padding:5px 9px}.box h2{font-size:14px}.tabs button{padding:5px 8px}.entry{font-size:12px;gap:10px}.plot{height:190px}}
+@media(max-width:375px){.name span{display:none}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<header><nav><div class="name"><svg width="27" height="28" viewBox="0 0 28 28" stroke="currentColor" fill="none" stroke-linecap="round" stroke-width="2.4"><path d="M2 11v6m5-11v16m5-19v22m5-15v8m5-11v14m4-10v6"/></svg><b>S2S</b><span>Training console</span></div><div class="action"><small id="sync"></small><button id="reload" aria-label="Refresh" title="Refresh"><svg width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.6" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6"/></svg></button></div></nav></header>
+<main>
+<div class="intro row"><div><h1>Hindi ASR</h1><div class="sub" id="subtitle">Hindi · Hinglish · English</div></div><div role="status" class="badge" id="state">Connecting</div></div>
+<section class="box"><div class="row"><h2 id="stage">Training schedule</h2><small id="epoch"></small></div><div class="stages" id="stages"></div><div class="row"><small id="message"></small><b id="pct"></b></div></section>
+<section class="stats" id="stats"></section>
+<div class="grid">
+<section class="box"><div class="row"><h2>Learning curve</h2><div class="tabs"><button aria-pressed="true" id="loss">Loss</button><button aria-pressed="false" id="cer">Dev CER</button></div></div><div class="plot" id="plot"><svg width="100%" height="100%" id="chart" aria-label="Metric by training step"></svg><div id="empty"></div><output id="tip"></output></div></section>
+<section class="box"><div class="row"><h2>Validation</h2><small id="valstep"></small></div>
+<table><thead><tr><th>Language</th><th>Train h</th><th>CER</th><th>WER</th></tr></thead><tbody id="results"></tbody></table>
+<div id="quality"></div></section></div>
+<div class="grid"><section class="box"><h2>Recent activity</h2><div id="events"></div></section><section class="box"><h2>Machine &amp; recovery</h2><div id="machine"></div></section></div>
+<footer class="row"><span>Read-only · refreshes every 5s</span><span id="updated"></span></footer>
+</main>
+<script>
+const $=x=>document.getElementById(x), n=x=>x==null?'—':x.toLocaleString('en-US'),fmt=(x,d=2)=>x==null?'—':x.toFixed(d),pct=x=>x==null?'—':fmt(x*100,1)+'%',stamp=x=>x?new Date(x*1000).toLocaleTimeString('en-GB'):'—',duration=x=>x==null?'—':x>86400?fmt(x/86400,1)+' d':x>3600?fmt(x/3600,1)+' h':Math.max(1,Math.round(x/60))+' min'
+function put(id,t){$(id).textContent=t}
+function el(tag,t,cl=''){const e=document.createElement(tag);e.textContent=t;e.className=cl;return e}
+let data={},mode='loss',points=[],busy=false
+function render(d){
+ data=d
+ const active=['Preparing','Training','Validating','Starting'].includes(d.state)
+ const age=Date.now()/1000-(d.updated||0),stale=active&&age>180
+ put('sync',stale?'Check worker':d.updated?'Updated '+stamp(d.updated):'Waiting')
+ put('state',stale?'No heartbeat':d.state)
+ $('state').classList.toggle('active',active&&!stale)
+ put('stage',d.stage?d.stage+'   /   '+d.hours+' hours':'Training schedule')
+ put('epoch',d.total?'Epoch '+n(d.epoch)+' / '+d.epochs:'')
+ put('message',d.message||'Waiting for worker')
+ const ratio=d.state==='Complete'?1:d.total?d.step/d.total:0
+ put('pct',d.total?pct(ratio):'')
+ $('stages').replaceChildren(...[5,25,100,d.hours===500?500:300].map((h,i)=>{
+ const now=h===d.hours,done=d.state!=='Prepared'&&(d.hours>h||(now&&d.state==='Complete')),e=el('div','','stage '+(done?'done':now?'now':'')),b=el('div','','bar'),f=el('i','')
+ f.style.width=(done?100:now?ratio*100:0)+'%';b.append(f);e.append(el('b','S3.'+(i+2)+(h===500?'+':'')),b,el('span',h+' h'+(now?' · current':'')));return e}))
+ const last=d.history?.at(-1),v=d.valid?.at(-1)
+ $('stats').replaceChildren(...[['Step',n(d.step),d.total?'of '+n(d.total)+' in stage':'Waiting for data'],['CTC loss',fmt(last?.[1],3),last?'Step '+n(last[0]):'No measurements'],['Train speed',d.speed?fmt(d.speed,1)+'×':'—','Audio / compute time'],['Stage ETA',d.state==='Training'?duration(d.eta):'—','Training time only']].map(([l,a,s])=>{let e=el('div','','stat');e.append(el('span',l,'metric'),el('div',a,'value'),el('small',s));return e}))
+ put('valstep',v?'Step '+n(v[0]):'Pending')
+ $('results').replaceChildren(...[['hi_in','Hindi'],['hinglish','Hinglish'],['en_us','English']].map(([g,name])=>{let e=el('tr'),r=v?.[2]?.[g];[name,fmt(d.audio?.[g]??d.pool?.[g]),pct(r?.cer),pct(r?.wer)].forEach(t=>e.append(el('td',t)));return e}))
+ put('quality',d.gate?'Best mean CER '+pct(d.best)+' · target ≤ '+pct(d.gate)+'. Lower error rates are better.':'Validation starts after the first training interval.')
+ const logs=(d.events||[]).slice(-5).reverse()
+ $('events').replaceChildren(...logs.map(([t,s])=>{const e=el('div','','entry');e.append(el('time',stamp(t)),el('span',s));return e}))
+ if(!logs.length)put('events','No activity yet')
+ $('machine').replaceChildren(...[['Device',d.hardware||'—'],['Model',d.params?fmt(d.params/1e6,2)+' M parameters':'—'],['Microbatch / effective',d.micro?d.micro+' / 16':'—'],...(d.vram_gb!=null?[['Peak GPU memory',fmt(d.vram_gb)+' GB']]:[]),['Free disk',d.free_gb!=null?d.free_gb+' GB':'—'],['Saved step',d.saved_step!=null?n(d.saved_step)+' · '+stamp(d.checkpoint):'—'],['Backup',stamp(d.backup)]].map(([l,a])=>{let e=el('div','','sys');e.append(el('span',l),el('b',a));return e}))
+ put('updated',d.deadline?'Stop by '+new Date(d.deadline*1000).toLocaleString():'No time limit set')
+ draw()
+}
+function draw(){
+ const s=$('chart'),w=s.clientWidth,h=s.clientHeight,arr=(mode==='loss'?data.history:data.valid)||[]
+ s.replaceChildren();points=[];$('tip').style.display='none'
+ put('empty',arr.length?'':mode==='loss'?'Waiting for the first update':'No validation results yet')
+ if(!arr.length)return
+ function svg(t,attrs,txt){const a=document.createElementNS('http://www.w3.org/2000/svg',t);for(const k in attrs)a.setAttribute(k,attrs[k]);if(txt!=null)a.textContent=txt;s.append(a);return a}
+ let ys=arr.map(a=>a[1]),min=Math.min(...ys),max=Math.max(...ys),pad=(max-min)*.09||.06,lo=Math.max(0,min-pad),hi=max+pad,x0=arr[0][0],xn=arr.at(-1)[0],right=w-15
+ for(let i=0;i<=4;i++){const y=10+(h-38)*i/4,v=hi-(hi-lo)*i/4;svg('line',{x1:49,y1:y,x2:right,y2:y,stroke:'#e9e9e9'});svg('text',{x:1,y:y+4,'font-size':11,fill:'#737373'},mode==='loss'?fmt(v):pct(v))}
+ points=arr.map(([t,v])=>[49+(right-49)*(t-x0)/Math.max(xn-x0,1),10+(h-38)*(hi-v)/(hi-lo),t,v])
+ const line=points.map(([x,y],i)=>(i?'L':'M')+x+' '+y).join(' ')
+ svg('path',{d:line+' L'+points.at(-1)[0]+' '+(h-28)+' H49 Z',fill:'#111','fill-opacity':.04})
+ svg('path',{d:line,fill:'none',stroke:'#151515','stroke-width':1.8,'stroke-linejoin':'round'})
+ const end=points.at(-1);svg('circle',{cx:end[0],cy:end[1],r:3.6,fill:'#111'})
+ let prev=-99;for(const [x,y,t] of points){if(x-prev>Math.max(48,w/6)){svg('text',{x:x-6,y:h-6,'font-size':11,fill:'#747474'},n(t));prev=x}}
+}
+$('plot').onpointermove=e=>{if(!points.length)return;const box=$('plot').getBoundingClientRect(),x=e.clientX-box.left,p=points.reduce((a,b)=>Math.abs(b[0]-x)<Math.abs(a[0]-x)?b:a);let tip=$('tip');put('tip','Step '+n(p[2])+' · '+(mode==='loss'?fmt(p[3],3):pct(p[3])));tip.style.display='block';tip.style.left=Math.max(0,Math.min(box.width-tip.offsetWidth,p[0]-55))+'px'}
+$('plot').onpointerleave=()=>$('tip').style.display='none'
+for(const k of ['loss','cer'])$(k).onclick=()=>{mode=k;for(const id of ['loss','cer'])$(id).setAttribute('aria-pressed',String(mode===id));draw()}
+window.onresize=()=>draw()
+async function refresh(){if(busy)return;busy=true;try{const r=await fetch('/status',{cache:'no-store',signal:AbortSignal.timeout(4500)});if(!r.ok)throw Error();render(await r.json())}catch{put('state','Offline');put('sync','Connection lost');$('state').classList.remove('active')}finally{busy=false}}
+$('reload').onclick=()=>{$('reload').classList.add('busy');setTimeout(()=>$('reload').classList.remove('busy'),650);refresh()};refresh();setInterval(refresh,5000)
+</script></html>

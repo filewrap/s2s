@@ -28,3 +28,9 @@ The compact practice file `checkpoints/s3/six.npz` holds normalized 80-bin log-M
 | FLEURS Hindi | 10515483002929390667.wav, 10215529999081655569.wav |
 | MUCS Hindi-English | 116077_xDrH2GG7J8zvYJbX_0056, 109686_HILoR2Or4G6QybRM_0002 |
 | FLEURS US English | 10064500262384950128.wav, 100511566475978219.wav |
+
+## Continuous ASR curriculum
+
+The [continuous trainer](CONTINUOUS.md) uses separate manifests and preprocessing from the pilot above. It reads only training partitions of FLEURS and MUCS, including up to [23 pinned MUCS train files](../voice/mucs_train.json) from the same publisher under CC BY-SA 4.0. Additional Hindi comes from AI4Bharat [IndicVoices](https://huggingface.co/datasets/ai4bharat/IndicVoices) and then [Kathbath](https://huggingface.co/datasets/ai4bharat/Kathbath). Both list CC BY 4.0 and require agreement to their access terms. See [source revisions and selectors](../voice/corpus.py). Approval and available usable hours need checking on the training account. Preserve attribution, applicable share-alike obligations and access controls.
+
+Only mixed-script MUCS sentences are selected. Speaker IDs 100051 and 106718 are reserved for development. FLEURS uses deterministic prompt splitting. Development uses 32 clips per language from the initial training shards. Later Hindi sources contribute to training only. No exact normalized prompt or PCM hash crosses the split. A training prompt can have up to three distinct recordings. Speaker separation across corpora is unverified. The manifests contain normalized text and identifiers, and stay private alongside the local SQLite source ledger. A fresh conversational test with unseen speakers, including Indian English, is still required.

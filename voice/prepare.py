@@ -32,7 +32,7 @@ def digest(path):
     return h.hexdigest()
 
 
-def fetch(key, cache, catalog=CAT):
+def fetch(key, cache, catalog=CAT, progress=None):
     item = catalog[key]
     dest = cache / (key + Path(item["path"]).suffix)
     if dest.is_file() and dest.stat().st_size == item["bytes"] and digest(dest) == item["sha256"]:
@@ -56,6 +56,8 @@ def fetch(key, cache, catalog=CAT):
                 with part.open("ab" if append else "wb") as out:
                     for block in iter(lambda: response.read(2**20), b""):
                         out.write(block)
+                        if progress and out.tell() % (16 * 2**20) < len(block):
+                            progress(out.tell(), item["bytes"])
             if part.stat().st_size != item["bytes"]:
                 raise OSError("Incomplete download of " + key)
             if digest(part) != item["sha256"]:

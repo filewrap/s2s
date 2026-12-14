@@ -12,3 +12,4 @@ runs/
 *.pt
 *.tar
 *.parquet
+experiments/
