@@ -13,6 +13,7 @@ from . import recovery as r
 
 RECIPE = "s32-advance-v2"
 V3 = "s32-advance-v3"
+PILOT25 = "s33-data-pilot"
 V3_LR = r.LR / 2
 V3_EPOCHS = 8
 # Target hours -> maximum epochs, macro CER ceiling. Never relax the original gate.
@@ -78,7 +79,8 @@ def record(s, metrics):
     s["epoch"] += 1
     s["offset"] = 0
     cap = s.get("epoch_cap", PLAN[hours][0])
-    s["done"] = s["passed"] or s["epoch"] >= cap or (s["stale"] >= 5 and not passed)
+    plateau = s["stale"] >= 5 and not passed and s.get("config", {}).get("recipe") != PILOT25
+    s["done"] = s["passed"] or s["epoch"] >= cap or plateau
     return better
 
 
@@ -97,7 +99,17 @@ def load_seed(path, data, hours, recipe=RECIPE):
         or cfg["validation"] != p.digest(data / f"{prev}-dev.jsonl")
     ):
         raise p.Hold("DATA_MISMATCH · seed and manifests differ.")
-    if hours == 5 and recipe == V3:
+    if recipe == PILOT25:
+        if (
+            hours != 25
+            or cfg.get("recipe") != V3
+            or old["step"] != 1015
+            or old["best_step"] != 1015
+            or old["epoch"] != 7
+            or old["passed"]
+        ):
+            raise p.Hold("SOURCE_MISMATCH · expected V3 best 1015.")
+    elif hours == 5 and recipe == V3:
         if (
             cfg.get("recipe") != RECIPE
             or old["epoch"] != 14
@@ -255,7 +267,9 @@ def main():
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--hours", type=int, choices=PLAN, required=True)
     parser.add_argument("--budget-hours", type=float, required=True)
-    parser.add_argument("--v3", action="store_true")
+    experiment = parser.add_mutually_exclusive_group()
+    experiment.add_argument("--v3", action="store_true")
+    experiment.add_argument("--pilot25", action="store_true")
     a = parser.parse_args()
     torch.set_num_threads(2)
     ui = p.Status(a.work)
@@ -270,7 +284,7 @@ def main():
             a.hours,
             ui,
             "cuda" if torch.cuda.is_available() else "cpu",
-            V3 if a.v3 else RECIPE,
+            PILOT25 if a.pilot25 else V3 if a.v3 else RECIPE,
         )
     except p.Hold as exc:
         ui.update(state="Paused")

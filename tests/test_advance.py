@@ -396,3 +396,38 @@ class Advance(unittest.TestCase):
         ):
             ops.main()
         cloud.assert_not_called()
+
+    def test_25h_pilot_uses_held_v3_and_stops_before_100h(self):
+        best, _, _ = self.held_v2()
+        record = torch.load(self.drive.folder / best["id"], weights_only=True)
+        record["config"].update(recipe=a.V3, source_sha=best["sha"])
+        record["state"].update(epoch=7, step=1015, best_step=1015, passed=False)
+        path = self.tmp / "v3-best.pt"
+        torch.save(record, path)
+        source = self.drive.put(path)
+        self.state.update(hours=25, recipe=a.PILOT25, source=source["sha"])
+
+        def prepare(pool, hours):
+            self.assertEqual(hours, 25)
+            names = ["25-train.jsonl", "25-dev.jsonl"]
+            for name in names:
+                shutil.copy(pool.root / name.replace("25-", "5-"), pool.root / name)
+            pool.save(names, final=True)
+
+        def supervise(work, cmd, budget, env, drive, state):
+            self.assertIn("--pilot25", cmd)
+            seed_path = Path(cmd[cmd.index("--seed") + 1])
+            a.train(work, work / "data", seed_path, 25, p.Status(work), "cpu", a.PILOT25)
+            return p.read(work / "status.json", {})
+
+        with (
+            patch.object(ops.BackedPool, "prepare", prepare),
+            patch.object(ops, "get_hf"),
+            patch.object(ops, "supervise", supervise),
+            patch.object(r, "measure", return_value=scores(0.73)),
+        ):
+            ops.run(self.root, self.session, 25, source, best["sha"])
+        self.assertEqual(list(self.state["results"]), ["25"])
+        self.assertEqual(self.state["results"]["25"]["outcome"], "QUALITY_HOLD")
+        self.assertEqual(p.restore(self.root / "weights", 25)["state"]["epoch"], 12)
+        self.assertEqual(ops.sha(self.drive.folder / source["id"]), source["sha"])

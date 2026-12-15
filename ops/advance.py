@@ -23,6 +23,7 @@ from ops.snapshots import SAFE, restore_data, restore_weights, upload_weights
 from voice import pipeline as p
 from voice import recovery as r
 from voice.advance import (
+    PILOT25,
     PLAN,
     RECIPE,
     V3,
@@ -38,6 +39,7 @@ from voice.s3 import load_model
 
 FOLDER_NAME = "S3-Advance-v2"
 V3_FOLDER = "S3-Advance-v3"
+PILOT_FOLDER = "S3.3-Data-Pilot"
 
 
 def origin(drive):
@@ -94,6 +96,30 @@ def v2_source(drive, v1):
     ):
         raise Hold("SOURCE_MISMATCH · expected V2 QUALITY_HOLD, best 2030 / latest 2175.")
     return best, last
+
+
+def v3_source(drive, v2):
+    parent = drive.root
+    drive.root = drive.locate(V3_FOLDER, parent, FOLDER, False)
+    try:
+        saved = drive.read()
+    finally:
+        drive.root = parent
+    if saved.get("expires", 0) > time.time():
+        raise Hold("BUSY · V3 still has an active lease.")
+    result = saved.get("results", {}).get("5", {})
+    best = saved.get("weights", {}).get("5-best.pt", {})
+    if not (
+        saved.get("recipe") == V3
+        and saved.get("source") == v2["sha"]
+        and saved.get("hours") == saved.get("prepared") == 5
+        and result.get("outcome") == "QUALITY_HOLD"
+        and result.get("step") == saved.get("step") == 1160
+        and result.get("best_step") == best.get("step") == 1015
+        and best.get("sha")
+    ):
+        raise Hold("SOURCE_MISMATCH · expected held V3 latest 1160 / best 1015.")
+    return best
 
 
 def diagnose_v2(drive, item, path, seed, v1_sha):
@@ -340,6 +366,8 @@ def run(root, session, until, recovery, source, latest_v2=None):
     restore_weights(root, drive, state)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     for index, h in enumerate(PLAN):
+        if recipe == PILOT25 and h < 25:
+            continue
         if h > until:
             break
         if str(h) in state["results"]:
@@ -366,6 +394,21 @@ def run(root, session, until, recovery, source, latest_v2=None):
                     flush=True,
                 )
             del record
+        elif recipe == PILOT25:
+            seed = root / "seed.pt"
+            drive.get(recovery, seed)
+            record = load_seed(seed, data, 25, recipe)
+            if record["config"].get("source_sha") != source:
+                raise Hold("SOURCE_MISMATCH · V3 seed does not match V2.")
+            cfg = record["config"]
+            count = sum(w.numel() for w in record["model"].values())
+            print(
+                f"25 h pilot · V3 best 1015 · width {cfg['width']} · depth {cfg['depth']} · {count:,} parameters",
+                flush=True,
+            )
+            del record
+            if state["prepared"] != h:
+                get_hf()
         else:
             seed = root / "weights" / f"{list(PLAN)[index - 1]}-best.pt"
             if sha(seed) != state["weights"][seed.name]["sha"]:
@@ -403,6 +446,8 @@ def run(root, session, until, recovery, source, latest_v2=None):
         ]
         if recipe == V3:
             cmd.append("--v3")
+        if recipe == PILOT25:
+            cmd.append("--pilot25")
         d = supervise(root, cmd, (session.deadline - time.time()) / 3600, env, drive, state)
         result = verify(root, drive, state, seed)
         if not result:
@@ -442,15 +487,19 @@ def main():
     parser.add_argument("--hours", type=float, default=10)
     parser.add_argument("--until", type=int, choices=PLAN, default=300)
     parser.add_argument("--status", action="store_true")
-    parser.add_argument(
+    experiment = parser.add_mutually_exclusive_group()
+    experiment.add_argument("--pilot25", action="store_true")
+    experiment.add_argument(
         "--v3", action="store_true", help="Separate short trial from held V2 best 2030"
     )
     parser.add_argument(
         "--require-cuda", action="store_true", help="Stop before restore if CUDA is unavailable"
     )
     a = parser.parse_args()
-    recipe = V3 if a.v3 else RECIPE
-    if not a.status and a.require_cuda and not torch.cuda.is_available():
+    recipe = PILOT25 if a.pilot25 else V3 if a.v3 else RECIPE
+    if a.pilot25:
+        a.until = 25
+    if not a.status and (a.require_cuda or a.pilot25) and not torch.cuda.is_available():
         raise SystemExit("CUDA_REQUIRED · no training started. Check accelerator and quota.")
     latest_v2 = None
     if not 0.1 <= a.hours <= 11:
@@ -461,12 +510,16 @@ def main():
         drive = Cloud(setup=False)
     try:
         base, recovery, source = origin(drive)
-        if a.v3:
+        if a.v3 or a.pilot25:
             source = recovery["sha"]
             recovery, latest_v2 = v2_source(drive, recovery)
+        if a.pilot25:
+            source = recovery["sha"]
+            recovery = v3_source(drive, recovery)
     except Hold as exc:
         raise SystemExit(str(exc)) from None
-    drive.root = drive.locate(V3_FOLDER if a.v3 else FOLDER_NAME, drive.root, FOLDER, not a.status)
+    folder = PILOT_FOLDER if a.pilot25 else V3_FOLDER if a.v3 else FOLDER_NAME
+    drive.root = drive.locate(folder, drive.root, FOLDER, not a.status)
     if a.status:
         s = drive.read()
         for line in s.get("v2_checks", []):
@@ -486,7 +539,7 @@ def main():
             state.update(
                 recipe=recipe,
                 source=recovery["sha"],
-                hours=5,
+                hours=25 if a.pilot25 else 5,
                 step=0,
                 results={},
                 prepared=5,
@@ -495,6 +548,8 @@ def main():
         if state["recipe"] != recipe or state["source"] != recovery["sha"]:
             raise Hold("SOURCE_MISMATCH · another experiment.")
         for h in PLAN:
+            if a.pilot25 and h < 25:
+                continue
             if h > a.until:
                 return
             result = state["results"].get(str(h))
