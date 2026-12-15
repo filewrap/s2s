@@ -1,5 +1,7 @@
 # s2s / हिंदी और Hinglish
 
+**[V2 QUALITY_HOLD और best 2030 के बाद V3](docs/V3.md)** · [Notebook](notebooks/kaggle_v3.ipynb)
+
 **[Recovery 2175 के बाद एक Kaggle सेल से S3.5 तक](docs/ADVANCE.md)** · [Notebook](notebooks/kaggle_advance.ipynb)
 
 **[Step 725 पर रुके मॉडल के लिए अलग रिकवरी सेल](docs/RECOVERY.md)** · 6/6 Microfit के बाद का प्रयोग।
