@@ -214,7 +214,7 @@ def supervise(work, cmd, hours, env, cloud, state):
     started = time.time()
     end = started + hours * 3600
     next_sync = next_report = 0
-    recovery = "voice.recovery" in cmd
+    recovery = "voice.recovery" in cmd or "voice.advance" in cmd
     tries = failures = 0
     requested = False
     while True:

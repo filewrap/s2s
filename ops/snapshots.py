@@ -14,14 +14,14 @@ from pathlib import Path
 from ops.cloud import MIB, sha
 
 SAFE = re.compile(
-    r"pool\.sqlite|(?:5|25)-(?:train|dev)\.jsonl|clips/[0-9a-f]{2}/[0-9a-f]{64}\.flac"
+    r"pool\.sqlite|(?:5|25|100|300)-(?:train|dev)\.jsonl|clips/[0-9a-f]{2}/[0-9a-f]{64}\.flac"
 )
-WEIGHT = re.compile(r"(?:5|25)-(?:latest|best)\.pt")
+WEIGHT = re.compile(r"(?:5|25|100|300)-(?:latest|best)\.pt")
 
 
 def dataset_paths(work, until):
     yield "pool.sqlite"
-    for h in (5, 25):
+    for h in (5, 25, 100, 300):
         if h <= until:
             for part in ("train", "dev"):
                 yield f"{h}-{part}.jsonl"
@@ -63,7 +63,7 @@ def mark(work, state):
     (work / "drive-data.json").write_text(json.dumps(token))
 
 
-def restore_data(work, drive, state, *, renew_lease=True):
+def restore_data(work, drive, state, *, renew_lease=True, on_pack=None):
     if not state.get("packs"):
         return
     marker = work / "drive-data.json"
@@ -81,6 +81,8 @@ def restore_data(work, drive, state, *, renew_lease=True):
     with tempfile.TemporaryDirectory(dir=work) as temp:
         tmp = Path(temp)
         for i, entry in enumerate(state["packs"]):
+            if on_pack:
+                on_pack(i, entry)
             print(f"Restoring data {i + 1}/{len(token)}", flush=True)
             path = tmp / "data.zip"
             drive.get(entry, path)
