@@ -286,3 +286,113 @@ class Advance(unittest.TestCase):
         ):
             ops.main()
         run.assert_not_called()
+
+    def held_v2(self, final=None):
+        original = self.prepare()
+        model = torch.load(self.seed, weights_only=True, map_location="cpu")
+        model["config"].update(recipe=a.RECIPE, source_sha=original["sha"])
+        history = [[145 * i, 0.80, scores(0.80)] for i in range(1, 14)]
+        history.append([2030, 0.7472, scores(0.7472)])
+        s = model["state"]
+        s.update(
+            epoch=14,
+            step=2030,
+            best_step=2030,
+            global_step=4930,
+            validation=history,
+            done=False,
+            passed=False,
+            streak=1,
+        )
+        path = self.tmp / "held.pt"
+        torch.save(model, path)
+        best = dict(self.drive.put(path), step=2030)
+        m = final or scores(0.76)
+        history.append([2175, ops.mean(m), m])
+        s.update(epoch=15, step=2175, global_step=5075, done=True, streak=0)
+        torch.save(model, path)
+        latest = dict(self.drive.put(path), step=2175)
+        self.state.update(recipe=a.V3, source=best["sha"])
+        return best, latest, original["sha"]
+
+    def test_short_v3_from_best_not_latest(self):
+        best, latest, source = self.held_v2()
+        ops.run(self.root, self.session, 5, best, source, latest)
+        self.assertIn("2030 CER 74.72% · eligible", self.state["v2_checks"][0])
+        self.assertIn("mean CER", self.state["v2_checks"][1])
+        self.assertEqual(self.state["results"]["5"]["outcome"], "QUALITY_HOLD")
+        record = p.restore(self.root / "weights", 5)
+        self.assertEqual(record["optimizer"]["param_groups"][0]["lr"], 0.000075)
+        self.assertEqual(record["config"]["recipe"], a.V3)
+        self.assertEqual(record["config"]["source_sha"], best["sha"])
+        self.assertEqual(record["state"]["global_step"], 4930 + record["state"]["step"])
+        self.assertLessEqual(record["state"]["epoch"], 8)
+        for item in (best, latest):
+            self.assertEqual(ops.sha(self.drive.folder / item["id"]), item["sha"])
+
+    def test_v3_requires_fresh_passes_and_preserves_stage_gate(self):
+        m = scores(0.747)
+        m["en_us"]["symbols"] = 9
+        best, latest, source = self.held_v2(m)
+
+        def train(work, cmd, hours, env, drive, state):
+            self.assertIn("--v3", cmd)
+            a.train(
+                work,
+                work / "data",
+                Path(cmd[cmd.index("--seed") + 1]),
+                state["hours"],
+                p.Status(work),
+                "cpu",
+                a.V3,
+            )
+            return p.read(work / "status.json", {})
+
+        with (
+            patch.object(ops, "supervise", train),
+            patch.object(r, "measure", side_effect=[scores(0.74), scores(0.73)]),
+        ):
+            ops.run(self.root, self.session, 5, best, source, latest)
+        self.assertIn("en_us chars 9", self.state["v2_checks"][1])
+        self.assertEqual(self.state["results"]["5"]["outcome"], "PASS")
+        self.assertEqual(self.state["results"]["5"]["step"], 2)
+        seed = self.root / "weights" / "5-best.pt"
+        data = self.root / "data"
+        self.assertEqual(a.load_seed(seed, data, 25, a.V3)["config"]["recipe"], a.V3)
+        with self.assertRaises(p.Hold):
+            a.load_seed(seed, data, 25, a.RECIPE)
+
+    def test_v3_reject_inconsistent_v2(self):
+        best, latest, source = self.held_v2(scores(0.74))
+        with self.assertRaisesRegex(p.Hold, "SYNC"):
+            ops.run(self.root, self.session, 5, best, source, latest)
+        self.assertFalse((self.root / "weights" / "5-latest.pt").exists())
+
+    def test_v2_lease_and_isolation(self):
+        best, latest, source = self.held_v2()
+        self.drive.root = "parent"
+        self.drive.locate = lambda name, parent, mime, create: "read-only-v2"
+        self.drive.head = {
+            "hours": 5,
+            "prepared": 5,
+            "step": 2175,
+            "recipe": a.RECIPE,
+            "source": source,
+            "results": {"5": {"step": 2175, "best_step": 2030, "outcome": "QUALITY_HOLD"}},
+            "weights": {"5-best.pt": best, "5-latest.pt": latest},
+        }
+        self.assertEqual(ops.v2_source(self.drive, {"sha": source}), (best, latest))
+        self.assertEqual(self.drive.root, "parent")
+        self.drive.head["expires"] = time.time() + 120
+        with self.assertRaisesRegex(p.Hold, "BUSY"):
+            ops.v2_source(self.drive, {"sha": source})
+
+    def test_cuda_required_before_drive(self):
+        with (
+            patch("sys.argv", ["advance", "--v3", "--require-cuda"]),
+            patch.object(torch.cuda, "is_available", return_value=False),
+            patch.object(ops, "Cloud") as cloud,
+            self.assertRaisesRegex(SystemExit, "CUDA_REQUIRED"),
+        ):
+            ops.main()
+        cloud.assert_not_called()

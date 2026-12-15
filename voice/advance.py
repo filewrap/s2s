@@ -12,23 +12,54 @@ from . import pipeline as p
 from . import recovery as r
 
 RECIPE = "s32-advance-v2"
+V3 = "s32-advance-v3"
+V3_LR = r.LR / 2
+V3_EPOCHS = 8
 # Target hours -> maximum epochs, macro CER ceiling. Never relax the original gate.
 PLAN = {5: (15, 0.75), **{h: (n, gate) for h, n, gate in p.PLAN if 5 < h <= 300}}
 NAMES = {**p.NAMES, 5: "S3.2 Recovery V2"}
 
 
-def eligible(metrics, hours):
+def label(hours, recipe):
+    return "S3.2 Recovery V3" if hours == 5 and recipe == V3 else NAMES[hours]
+
+
+def blockers(metrics, hours):
+    """Use the actual promotion checks for human-readable hold explanations."""
+    if set(metrics) != set(p.GROUPS):
+        return ["missing language"]
     limit = PLAN[hours][1]
-    return p.allowed(metrics, limit) and all(
-        m["n"] == 32
-        and m["cer"] <= limit + 0.10
-        and m["empty"] <= 3
-        and 0.4 <= m["length_ratio"] <= 1.6
-        and m["spaces"] < 0.5
-        and m["symbols"] >= 10
-        and math.isfinite(m["loss"])
-        for m in metrics.values()
-    )
+    mean = sum(m["cer"] for m in metrics.values()) / len(p.GROUPS)
+    issues = []
+    if not mean <= limit:
+        issues.append(f"mean CER {mean:.3%} > {limit:.0%}")
+    for lang in p.GROUPS:
+        m = metrics[lang]
+        for ok, reason in (
+            (m["n"] == 32, f"n {m['n']} != 32"),
+            (m["cer"] <= limit + 0.10, f"CER {m['cer']:.2%} > {limit + 0.10:.0%}"),
+            (m["blank_fraction"] < 0.99, f"blank {m['blank_fraction']:.2%} >= 99%"),
+            (m["empty"] <= 3, f"empty {m['empty']}/32 > 3"),
+            (0.4 <= m["length_ratio"] <= 1.6, f"length {m['length_ratio']:.2%} outside 40–160%"),
+            (m["spaces"] < 0.5, f"spaces {m['spaces']:.2%} >= 50%"),
+            (m["symbols"] >= 10, f"chars {m['symbols']} < 10"),
+            (math.isfinite(m["loss"]), "nonfinite loss"),
+        ):
+            if not ok:
+                issues.append(f"{lang} {reason}")
+    return issues
+
+
+def eligible(metrics, hours):
+    return not blockers(metrics, hours)
+
+
+def explain(history, hours):
+    lines = []
+    for step, cer, metrics in history[-2:]:
+        reason = ", ".join(blockers(metrics, hours)) or "eligible"
+        lines.append(f"step {step} CER {cer:.2%} · {reason}")
+    return lines
 
 
 def record(s, metrics):
@@ -46,11 +77,12 @@ def record(s, metrics):
     s["validation"].append([s["step"], cer, metrics])
     s["epoch"] += 1
     s["offset"] = 0
-    s["done"] = s["passed"] or s["epoch"] >= PLAN[hours][0] or (s["stale"] >= 5 and not passed)
+    cap = s.get("epoch_cap", PLAN[hours][0])
+    s["done"] = s["passed"] or s["epoch"] >= cap or (s["stale"] >= 5 and not passed)
     return better
 
 
-def load_seed(path, data, hours):
+def load_seed(path, data, hours, recipe=RECIPE):
     seed = torch.load(path, map_location="cpu", weights_only=True)
     cfg, old = seed["config"], seed["state"]
     prev = 5 if hours == 5 else list(PLAN)[list(PLAN).index(hours) - 1]
@@ -65,7 +97,16 @@ def load_seed(path, data, hours):
         or cfg["validation"] != p.digest(data / f"{prev}-dev.jsonl")
     ):
         raise p.Hold("DATA_MISMATCH · seed and manifests differ.")
-    if hours == 5:
+    if hours == 5 and recipe == V3:
+        if (
+            cfg.get("recipe") != RECIPE
+            or old["epoch"] != 14
+            or old["step"] != 2030
+            or old["best_step"] != 2030
+            or old["passed"]
+        ):
+            raise p.Hold("SOURCE_MISMATCH · V3 expects V2 best 2030.")
+    elif hours == 5:
         if (
             cfg.get("recipe") != r.RECIPE
             or old["epoch"] != r.EPOCHS
@@ -73,18 +114,20 @@ def load_seed(path, data, hours):
             or old["best_step"] != 2175
         ):
             raise p.Hold("SOURCE_MISMATCH · expected recovery best 2175.")
-    elif cfg.get("recipe") != RECIPE or not eligible(old["validation"][-1][2], prev):
+    elif cfg.get("recipe") != recipe or not eligible(old["validation"][-1][2], prev):
         raise p.Hold("SOURCE_MISMATCH · previous best did not qualify.")
     return seed
 
 
-def train(work, data, path, hours, ui, device):
-    seed = load_seed(path, data, hours)
+def train(work, data, path, hours, ui, device, recipe=RECIPE):
+    seed = load_seed(path, data, hours, recipe)
+    retry = hours == 5 and recipe == V3
+    lr = V3_LR if retry else r.LR
     old = seed["state"]
     files = [data / f"{hours}-{part}.jsonl" for part in ("train", "dev")]
     cfg = dict(
         seed["config"],
-        recipe=RECIPE,
+        recipe=recipe,
         source_sha=p.digest(path),
         manifest=p.digest(files[0]),
         validation=p.digest(files[1]),
@@ -93,9 +136,11 @@ def train(work, data, path, hours, ui, device):
     if {r[1] for r in rows}.intersection(r[1] for r in dev):
         raise p.Hold("DATA_MISMATCH · train/dev overlap.")
     epochs, limit = PLAN[hours]
+    if retry:
+        epochs = V3_EPOCHS
     torch.manual_seed(312)
     model = p.ASR(cfg["width"], cfg["depth"]).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=r.LR, weight_decay=0.0)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
     saved = p.restore(work / "weights", hours)
     if saved:
         if saved["config"] != cfg:
@@ -109,7 +154,8 @@ def train(work, data, path, hours, ui, device):
             "global_step": old["global_step"],
             "epoch": 0,
             "offset": 0,
-            "lr": r.LR,
+            "lr": lr,
+            "epoch_cap": epochs,
             "micro": 8 if device == "cuda" else 2,
             "rank": None,
             "best": None,
@@ -125,6 +171,9 @@ def train(work, data, path, hours, ui, device):
     start = saved or seed
     model.load_state_dict(start["model"])
     opt.load_state_dict(start["optimizer"])
+    # AdamW.load_state_dict restores the previous learning rate as well as moments.
+    for group in opt.param_groups:
+        group["lr"] = s["lr"]
     torch.set_rng_state(start["rng"])
     if device == "cuda" and start["gpu_rng"] is not None:
         torch.cuda.set_rng_state(start["gpu_rng"])
@@ -134,7 +183,7 @@ def train(work, data, path, hours, ui, device):
         s["micro"] = min(2, s["micro"])
     cap = epochs * math.ceil(len(rows) / p.BATCH)
     ui.update(
-        stage=NAMES[hours],
+        stage=label(hours, recipe),
         hours=hours,
         step=s["step"],
         saved_step=s["step"],
@@ -152,7 +201,8 @@ def train(work, data, path, hours, ui, device):
     since = time.monotonic()
     try:
         while not s["done"]:
-            order = p.batches(rows, (20 if hours == 5 else hours) + s["epoch"])
+            first_epoch = 35 if retry else (20 if hours == 5 else hours)
+            order = p.batches(rows, first_epoch + s["epoch"])
             for j in range(s["offset"], len(order)):
                 ui.guard()
                 tick = time.monotonic()
@@ -205,6 +255,7 @@ def main():
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--hours", type=int, choices=PLAN, required=True)
     parser.add_argument("--budget-hours", type=float, required=True)
+    parser.add_argument("--v3", action="store_true")
     a = parser.parse_args()
     torch.set_num_threads(2)
     ui = p.Status(a.work)
@@ -212,7 +263,15 @@ def main():
         signal.signal(sig, lambda *_: setattr(ui, "stopping", True))
     ui.update(state="Starting", deadline=time.time() + 3600 * a.budget_hours)
     try:
-        train(a.work, a.data, a.seed, a.hours, ui, "cuda" if torch.cuda.is_available() else "cpu")
+        train(
+            a.work,
+            a.data,
+            a.seed,
+            a.hours,
+            ui,
+            "cuda" if torch.cuda.is_available() else "cpu",
+            V3 if a.v3 else RECIPE,
+        )
     except p.Hold as exc:
         ui.update(state="Paused")
         ui.event(str(exc))

@@ -2,6 +2,7 @@
 
 import argparse
 import io
+import math
 import os
 import shutil
 import sys
@@ -21,11 +22,22 @@ from ops.recovery import NAME
 from ops.snapshots import SAFE, restore_data, restore_weights, upload_weights
 from voice import pipeline as p
 from voice import recovery as r
-from voice.advance import NAMES, PLAN, RECIPE, eligible, load_seed
+from voice.advance import (
+    PLAN,
+    RECIPE,
+    V3,
+    V3_EPOCHS,
+    V3_LR,
+    eligible,
+    explain,
+    label,
+    load_seed,
+)
 from voice.corpus import Hold, Pool, check_disk
 from voice.s3 import load_model
 
 FOLDER_NAME = "S3-Advance-v2"
+V3_FOLDER = "S3-Advance-v3"
 
 
 def origin(drive):
@@ -57,10 +69,84 @@ def origin(drive):
     return base, best, source["sha"]
 
 
+def v2_source(drive, v1):
+    parent = drive.root
+    drive.root = drive.locate(FOLDER_NAME, parent, FOLDER, False)
+    try:
+        s = drive.read()
+    finally:
+        drive.root = parent
+    if s.get("expires", 0) > time.time():
+        raise Hold("BUSY · V2 still has an active lease.")
+    result = s.get("results", {}).get("5", {})
+    best = s.get("weights", {}).get("5-best.pt", {})
+    last = s.get("weights", {}).get("5-latest.pt", {})
+    if not (
+        s.get("recipe") == RECIPE
+        and s.get("source") == v1["sha"]
+        and s.get("hours") == s.get("prepared") == 5
+        and result.get("outcome") == "QUALITY_HOLD"
+        and s.get("step") == result.get("step") == last.get("step") == 2175
+        and result.get("best_step") == best.get("step") == 2030
+        and best.get("sha")
+        and last.get("sha")
+        and best["sha"] != last["sha"]
+    ):
+        raise Hold("SOURCE_MISMATCH · expected V2 QUALITY_HOLD, best 2030 / latest 2175.")
+    return best, last
+
+
+def diagnose_v2(drive, item, path, seed, v1_sha):
+    """Read the end of the held run. A historical validation cannot count towards V3."""
+    drive.get(item, path)
+    last = torch.load(path, map_location="cpu", weights_only=True)
+    s = last["state"]
+    best = seed["state"]
+    history = s["validation"]
+    if not (
+        last["config"] == seed["config"]
+        and last["config"]["source_sha"] == v1_sha
+        and s["step"] == 2175
+        and s["best_step"] == best["step"] == 2030
+        and s["hours"] == 5
+        and s["epoch"] == 15
+        and s["offset"] == 0
+        and s["done"]
+        and not s["passed"]
+        and len(history) == 15
+        and best["validation"] == history[:-1]
+        and [n for n, _, _ in history[-2:]] == [2030, 2175]
+    ):
+        raise Hold("SOURCE_MISMATCH · V2 history or lineage differs.")
+    for _, cer, metrics in history[-2:]:
+        if (
+            set(metrics) != set(p.GROUPS)
+            or any(m["n"] != 32 or not math.isfinite(m["loss"]) for m in metrics.values())
+            or not math.isclose(cer, mean(metrics))
+        ):
+            raise Hold("DATA_MISMATCH · V2 validation is incomplete.")
+    reasons = explain(history, 5)
+    print("V2 checks · two consecutive eligible epochs required", *reasons, sep="\n", flush=True)
+    if all(eligible(m, 5) for _, _, m in history[-2:]):
+        raise Hold("SYNC · both V2 checks passed despite hold. Inspect state.")
+    _, cer, metrics = history[-2]
+    if cer > PLAN[5][1] or any(
+        m["cer"] > 0.85
+        or m["empty"] >= 16
+        or m["length_ratio"] < 0.2
+        or m["blank_fraction"] >= 0.99
+        for m in metrics.values()
+    ):
+        raise Hold("QUALITY_HOLD · best outside the V3 trial range. No training.")
+    return reasons
+
+
 def report(drive, state, phase, message, **extra):
-    print(NAMES[state["hours"]], phase, "·", message, flush=True)
+    print(label(state["hours"], state.get("recipe")), phase, "·", message, flush=True)
     drive.report(
-        dict(stage=NAMES[state["hours"]], state=phase, message=message, **extra),
+        dict(
+            stage=label(state["hours"], state.get("recipe")), state=phase, message=message, **extra
+        ),
         state.get("step", 0),
     )
 
@@ -198,7 +284,7 @@ def verify(work, drive, state, seed):
         if (
             s["step"] != item["step"]
             or s["hours"] != h
-            or cfg["recipe"] != RECIPE
+            or cfg["recipe"] != state.get("recipe", RECIPE)
             or cfg["source_sha"] != sha(seed)
         ):
             raise Hold("SYNC · invalid checkpoint lineage.")
@@ -207,7 +293,7 @@ def verify(work, drive, state, seed):
     latest = check("latest")
     if latest["step"] != remote["step"]:
         raise Hold("SYNC · latest step differs.")
-    print("Drive verified ·", NAMES[h], "· step", latest["step"], flush=True)
+    print("Drive verified ·", label(h, state.get("recipe")), "· step", latest["step"], flush=True)
     if not latest["done"]:
         return None
     best = check("best")
@@ -222,6 +308,8 @@ def verify(work, drive, state, seed):
         raise Hold("SYNC · validation history does not confirm pass.")
     print(r.describe(metrics), flush=True)
     return {
+        "recipe": state.get("recipe", RECIPE),
+        "checks": explain(latest["validation"], h),
         "outcome": "PASS" if latest["passed"] else "QUALITY_HOLD",
         "step": latest["step"],
         "best_step": best["step"],
@@ -231,11 +319,12 @@ def verify(work, drive, state, seed):
 
 
 def summary(h, result):
-    return f"{NAMES[h]} {result['outcome']} · verified {result['step']} · best {result['best_step']} · raw CER {result['cer']:.2%}"
+    return f"{label(h, result.get('recipe'))} {result['outcome']} · verified {result['step']} · best {result['best_step']} · raw CER {result['cer']:.2%}"
 
 
-def run(root, session, until, recovery, source):
+def run(root, session, until, recovery, source, latest_v2=None):
     state, drive = session.state, session.drive
+    recipe = state.get("recipe", RECIPE)
     data = root / "data"
     data.mkdir()
 
@@ -264,10 +353,19 @@ def run(root, session, until, recovery, source):
             state.update(hours=h, step=0)
         session.guard("Checking stage inputs", force=True)
         if h == 5:
-            seed = root / "recovery-2175.pt"
+            seed = root / "seed.pt"
             drive.get(recovery, seed)
-            if load_seed(seed, data, 5)["config"]["source_sha"] != source:
+            record = load_seed(seed, data, 5, recipe)
+            if record["config"]["source_sha"] != source:
                 raise Hold("SOURCE_MISMATCH · wrong original.")
+            if recipe == V3:
+                checks = diagnose_v2(drive, latest_v2, root / "held.pt", record, source)
+                state["v2_checks"] = checks
+                print(
+                    f"V3 · seed 2030 · LR {V3_LR:g} · max {V3_EPOCHS} epochs · fresh streak 0/2",
+                    flush=True,
+                )
+            del record
         else:
             seed = root / "weights" / f"{list(PLAN)[index - 1]}-best.pt"
             if sha(seed) != state["weights"][seed.name]["sha"]:
@@ -303,6 +401,8 @@ def run(root, session, until, recovery, source):
             "--budget-hours",
             "0",
         ]
+        if recipe == V3:
+            cmd.append("--v3")
         d = supervise(root, cmd, (session.deadline - time.time()) / 3600, env, drive, state)
         result = verify(root, drive, state, seed)
         if not result:
@@ -310,7 +410,9 @@ def run(root, session, until, recovery, source):
             reason = d.get("message", "")
             if reason.startswith(("Time budget", "Stopped safely")) or drive.command() != "RUN":
                 state["notice"] = "TIME / PAUSE · set B2 to RUN and repeat the cell."
-                d.update(stage=NAMES[h], state="Paused", message=state["notice"])
+                d.update(
+                    stage=label(h, state.get("recipe")), state="Paused", message=state["notice"]
+                )
                 drive.report(d, state["step"])
                 print(state["notice"], flush=True)
                 return
@@ -321,7 +423,9 @@ def run(root, session, until, recovery, source):
         drive.publish(state)
         done = result["outcome"] == "PASS"
         msg = summary(h, result)
-        print(msg, flush=True)
+        print(msg, *result["checks"], sep="\n", flush=True)
+        if not done:
+            msg += " · " + " | ".join(result["checks"])
         d.update(
             state="Complete" if done else "Paused",
             message=msg,
@@ -338,7 +442,17 @@ def main():
     parser.add_argument("--hours", type=float, default=10)
     parser.add_argument("--until", type=int, choices=PLAN, default=300)
     parser.add_argument("--status", action="store_true")
+    parser.add_argument(
+        "--v3", action="store_true", help="Separate short trial from held V2 best 2030"
+    )
+    parser.add_argument(
+        "--require-cuda", action="store_true", help="Stop before restore if CUDA is unavailable"
+    )
     a = parser.parse_args()
+    recipe = V3 if a.v3 else RECIPE
+    if not a.status and a.require_cuda and not torch.cuda.is_available():
+        raise SystemExit("CUDA_REQUIRED · no training started. Check accelerator and quota.")
+    latest_v2 = None
     if not 0.1 <= a.hours <= 11:
         parser.error("Use 0.1–11 session hours.")
     deadline = time.time() + a.hours * 3600
@@ -347,13 +461,18 @@ def main():
         drive = Cloud(setup=False)
     try:
         base, recovery, source = origin(drive)
+        if a.v3:
+            source = recovery["sha"]
+            recovery, latest_v2 = v2_source(drive, recovery)
     except Hold as exc:
         raise SystemExit(str(exc)) from None
-    drive.root = drive.locate(FOLDER_NAME, drive.root, FOLDER, not a.status)
+    drive.root = drive.locate(V3_FOLDER if a.v3 else FOLDER_NAME, drive.root, FOLDER, not a.status)
     if a.status:
         s = drive.read()
+        for line in s.get("v2_checks", []):
+            print("V2", line)
         for key, value in s.get("results", {}).items():
-            print(summary(int(key), value))
+            print(summary(int(key), value), *value.get("checks", []), sep="\n")
         print(
             "Current hours", s.get("hours"), "· Drive step", s.get("step"), "·", s.get("notice", "")
         )
@@ -365,7 +484,7 @@ def main():
             if set(state) - {"owner", "expires", "claim"}:
                 raise Hold("SOURCE_MISMATCH · nonempty destination.")
             state.update(
-                recipe=RECIPE,
+                recipe=recipe,
                 source=recovery["sha"],
                 hours=5,
                 step=0,
@@ -373,7 +492,7 @@ def main():
                 prepared=5,
                 packs=base["packs"],
             )
-        if state["recipe"] != RECIPE or state["source"] != recovery["sha"]:
+        if state["recipe"] != recipe or state["source"] != recovery["sha"]:
             raise Hold("SOURCE_MISMATCH · another experiment.")
         for h in PLAN:
             if h > a.until:
@@ -381,7 +500,7 @@ def main():
             result = state["results"].get(str(h))
             if not result:
                 break
-            print(summary(h, result), flush=True)
+            print(summary(h, result), *result.get("checks", []), sep="\n", flush=True)
             if result["outcome"] != "PASS":
                 return
         else:
@@ -396,7 +515,7 @@ def main():
             key=lambda x: shutil.disk_usage(x).free,
         )
         with TemporaryDirectory(prefix="s2s-advance-", dir=scratch) as tmp:
-            run(Path(tmp), Session(drive, state, deadline), a.until, recovery, source)
+            run(Path(tmp), Session(drive, state, deadline), a.until, recovery, source, latest_v2)
         if state["notice"] == "Running":
             state["notice"] = "See verified results"
     except Hold as exc:
