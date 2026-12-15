@@ -1,5 +1,7 @@
 # s2s / हिंदी और Hinglish
 
+**[Recovery 2175 के बाद एक Kaggle सेल से S3.5 तक](docs/ADVANCE.md)** · [Notebook](notebooks/kaggle_advance.ipynb)
+
 **[Step 725 पर रुके मॉडल के लिए अलग रिकवरी सेल](docs/RECOVERY.md)** · 6/6 Microfit के बाद का प्रयोग।
 
 **[Colab में खोलें](https://colab.research.google.com/github/filewrap/s2s/blob/main/notebooks/warmup.ipynb)** · [S3 results](docs/S3.md) · [Data and credits](docs/DATA.md) · [Plan](docs/PLAN.md)
