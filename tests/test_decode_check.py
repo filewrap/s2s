@@ -63,8 +63,32 @@ class DecodeCheck(unittest.TestCase):
             drive.get.assert_not_called()
 
     def test_read_only_full_run_with_synthetic_audio(self):
+        self.run_fixture(pilot25=False)
+
+    def test_pilot25_reproduces_held_baseline_without_writes(self):
+        self.run_fixture(pilot25=True)
+        self.assertIn("Verified held pilot best · 10944", self.log.getvalue())
+        self.assertIn("Dev greedy en_us · CER 100.00%", self.log.getvalue())
+        self.assertIn("blank frames 100.00% · space frames 0.00%", self.log.getvalue())
+        self.assertIn("Latin letters 0/26", self.log.getvalue())
+        self.assertIn("QUALITY_HOLD unchanged", self.log.getvalue())
+
+    def test_pilot_baseline_compares_coverage_as_well_as_cer(self):
+        saved = dict(
+            cer=0.75, length_ratio=0.41, spaces=0.15, blank_fraction=0.8,
+            space_frames=0.15, empty=2, symbols=8,
+        )
+        got = {**saved, "length": saved["length_ratio"]}
+        self.assertTrue(d.matches_baseline(dict.fromkeys(d.GROUPS, got),
+                                           dict.fromkeys(d.GROUPS, saved), True))
+        for change in [dict(symbols=9), dict(length=0.40), dict(space_frames=0.22)]:
+            self.assertFalse(d.matches_baseline(dict.fromkeys(d.GROUPS, got | change),
+                                                dict.fromkeys(d.GROUPS, saved), True))
+
+    def run_fixture(self, pilot25):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         root = tmp / "data"
+        hours, step = (25, 10944) if pilot25 else (5, 2175)
         for split, count in (("train", 24), ("dev", 32)):
             lines = []
             for g in d.GROUPS:
@@ -73,31 +97,38 @@ class DecodeCheck(unittest.TestCase):
                     clip = root / "clips" / key[:2] / (key + ".flac")
                     clip.parent.mkdir(parents=True, exist_ok=True)
                     soundfile.write(clip, np.zeros(1600), 16000)
-                    lines.append(json.dumps([g, key, "private", 1600]))
-            (root / f"5-{split}.jsonl").write_text("\n".join(lines))
+                    label = "private holdout" if pilot25 and split == "dev" else "private"
+                    lines.append(json.dumps([g, key, label, 1600]))
+            (root / f"{hours}-{split}.jsonl").write_text("\n".join(lines))
         cfg = {
-            "recipe": d.RECIPE,
+            "recipe": d.PILOT25 if pilot25 else d.RECIPE,
             "source_sha": "seed",
             "task": "asr",
             "symbols": d.SYMBOLS,
             "version": 1,
             "width": 16,
             "depth": 1,
-            "manifest": d.sha(root / "5-train.jsonl"),
-            "validation": d.sha(root / "5-dev.jsonl"),
+            "manifest": d.sha(root / f"{hours}-train.jsonl"),
+            "validation": d.sha(root / f"{hours}-dev.jsonl"),
         }
         model = ASR(16, 1)
         with torch.no_grad():
             model.head.weight.zero_()
             model.head.bias.zero_()
             model.head.bias[0] = 20
-        records = {g: {"cer": 1.0} for g in d.GROUPS}
+        records = {
+            g: dict(cer=1.0, n=32, length_ratio=0, spaces=0, blank_fraction=1,
+                    space_frames=0, empty=32, symbols=0) for g in d.GROUPS
+        }
         state = {
-            "hours": 5,
-            "epoch": 15,
-            "step": 2175,
-            "best_step": 2175,
-            "validation": [[2175, 1.0, records]],
+            "hours": hours,
+            "epoch": 12 if pilot25 else 15,
+            "step": step,
+            "best_step": step,
+            "validation": [[step, 1.0, records]] * (12 if pilot25 else 1),
+            "done": True,
+            "passed": False,
+            "offset": 0,
         }
         checkpoint = tmp / "remote.pt"
         torch.save({"config": cfg, "model": model.state_dict(), "state": state}, checkpoint)
@@ -107,7 +138,7 @@ class DecodeCheck(unittest.TestCase):
             "packs": [{}],
             "weights": {"5-latest.pt": {"step": 725, "sha": "seed"}},
         }
-        best = {"step": 2175, "sha": d.sha(checkpoint)}
+        best = {"step": step, "sha": d.sha(checkpoint)}
         result = {"step": 2175, "best_step": 2175, "outcome": "REVIEW"}
         recovery = {
             "step": 2175,
@@ -117,7 +148,22 @@ class DecodeCheck(unittest.TestCase):
             "result": result,
             "weights": {"5-best.pt": best},
         }
-        drive.read.side_effect = [parent, recovery]
+        if pilot25:
+            seed = {
+                "recipe": d.V3, "hours": 5, "prepared": 5, "step": 1160,
+                "results": {"5": dict(step=1160, best_step=1015, outcome="QUALITY_HOLD")},
+                "weights": {"5-best.pt": dict(step=1015, sha="seed")},
+            }
+            pilot = {
+                "recipe": d.PILOT25, "hours": 25, "prepared": 25, "step": step,
+                "source": "seed", "packs": [{}],
+                "results": {"25": dict(recipe=d.PILOT25, step=step, best_step=step,
+                                       outcome="QUALITY_HOLD", cer=1.0, metrics=records)},
+                "weights": {"25-best.pt": best, "25-latest.pt": best},
+            }
+            drive.read.side_effect = [seed, pilot]
+        else:
+            drive.read.side_effect = [parent, recovery]
         drive.get.side_effect = lambda item, path: path.write_bytes(checkpoint.read_bytes())
         with (
             patch.object(d, "Cloud", return_value=drive),
@@ -128,8 +174,12 @@ class DecodeCheck(unittest.TestCase):
             restore.side_effect = lambda target, *args, **kwargs: shutil.copytree(
                 root, target, dirs_exist_ok=True
             )
-            d.main()
-        drive.locate.assert_called_once_with(d.NAME, "original", d.FOLDER, False)
+            d.main(["--pilot25"] if pilot25 else [])
+        self.assertEqual(
+            [c.args for c in drive.locate.call_args_list],
+            [(name, "original", d.FOLDER, False)
+             for name in (["S3-Advance-v3", d.PILOT_FOLDER] if pilot25 else [d.NAME])],
+        )
         self.assertEqual(drive.get.call_args.args[0], best)
         self.assertFalse(restore.call_args.kwargs["renew_lease"])
         for method in ["write", "publish", "report", "put", "acquire"]:

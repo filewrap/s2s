@@ -1,7 +1,10 @@
 """Compare greedy CTC with a train-calibrated decoding adjustment, read-only."""
 
+import argparse
 import io
+import math
 import random
+import sys
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -14,11 +17,14 @@ from ops.connection import SetupIssue, describe
 from ops.kaggle import WORK
 from ops.recovery import NAME, ROOT
 from ops.snapshots import restore_data
+from voice.advance import PILOT25, V3
 from voice.pipeline import GROUPS, feature, groups_from
 from voice.recovery import EPOCHS, RECIPE
 from voice.s3 import distance, load_model
 from voice.text import SYMBOLS, greedy
 
+PILOT_FOLDER = "S3.3-Data-Pilot"
+PILOT_STEP = 10944
 BASE = (0.0, 0.0)
 GRID = [(b, s) for b in (0.0, 0.5, 1.0) for s in (0.0, 0.5, 1.0, 1.5)]
 
@@ -65,15 +71,85 @@ def snapshot(drive, tmp, device):
         [(n, round(v * 100, 2)) for n, v, _ in state["validation"][-4:]],
         flush=True,
     )
-    for root in (WORK, ROOT / "source", tmp):
+    root, sample, valid = load_data(drive, parent, cfg, 5, (WORK, ROOT / "source", tmp), tmp)
+    return model.eval(), root, sample, valid, state["validation"][-1][2]
+
+
+def pilot_snapshot(drive, tmp, device, data_root=None):
+    parent = drive.root
+    drive.root = drive.locate("S3-Advance-v3", parent, FOLDER, False)
+    seed = drive.read()
+    drive.root = drive.locate(PILOT_FOLDER, parent, FOLDER, False)
+    run = drive.read()
+    if any(s.get("expires", 0) > time.time() for s in (seed, run)):
+        raise SetupIssue("BUSY · wait for the active writer to finish.")
+    source = seed.get("weights", {}).get("5-best.pt", {})
+    origin = seed.get("results", {}).get("5", {})
+    result = run.get("results", {}).get("25", {})
+    best = run.get("weights", {}).get("25-best.pt", {})
+    latest = run.get("weights", {}).get("25-latest.pt", {})
+    if not (
+        seed.get("recipe") == V3
+        and seed.get("hours") == seed.get("prepared") == 5
+        and origin.get("outcome") == "QUALITY_HOLD"
+        and seed.get("step") == origin.get("step") == 1160
+        and origin.get("best_step") == source.get("step") == 1015
+        and source.get("sha")
+        and source["sha"] == run.get("source")
+        and run.get("recipe") == result.get("recipe") == PILOT25
+        and run.get("hours") == run.get("prepared") == 25
+        and run.get("packs")
+        and result.get("outcome") == "QUALITY_HOLD"
+        and run.get("step") == result.get("step") == result.get("best_step")
+        == best.get("step") == latest.get("step") == PILOT_STEP
+        and best.get("sha") and latest.get("sha")
+    ):
+        raise SetupIssue("SOURCE_MISMATCH · expected held S3.3 best/latest 10944 from V3 best 1015.")
+    path = tmp / "25-best.pt"
+    print("Reading verified S3.3 pilot best from Drive…", flush=True)
+    drive.get(best, path)
+    if sha(path) != best["sha"]:
+        raise SetupIssue("SOURCE_MISMATCH · pilot best checksum differs.")
+    model, saved = load_model(path, device)
+    cfg, state = saved["config"], saved["state"]
+    history = state.get("validation", [])
+    if not (
+        cfg.get("recipe") == PILOT25
+        and cfg.get("source_sha") == source["sha"]
+        and state.get("step") == state.get("best_step") == PILOT_STEP
+        and state.get("hours") == 25
+        and state.get("done") is True
+        and state.get("passed") is False
+        and state.get("epoch") == 12
+        and state.get("offset") == 0
+        and len(history) == 12 and history[-1][0] == PILOT_STEP
+    ):
+        raise SetupIssue("SOURCE_MISMATCH · unexpected pilot checkpoint. Keep existing runs.")
+    _, cer, metrics = history[-1]
+    if not (
+        set(metrics) == set(GROUPS)
+        and all(m.get("n") == 32 for m in metrics.values())
+        and math.isclose(cer, mean(metrics))
+        and cer == result.get("cer")
+        and metrics == result.get("metrics")
+    ):
+        raise SetupIssue("DATA_MISMATCH · pilot validation record differs from the saved result.")
+    print(f"Verified held pilot best · {PILOT_STEP} · raw CER {cer:.2%}", flush=True)
+    candidates = (data_root, tmp) if data_root else (tmp,)
+    root, sample, valid = load_data(drive, run, cfg, 25, candidates, tmp)
+    return model.eval(), root, sample, valid, metrics
+
+
+def load_data(drive, run, cfg, hours, candidates, tmp):
+    for root in candidates:
         if root == tmp:
-            restore_data(tmp, drive, parent, renew_lease=False)
-        train, dev = root / "5-train.jsonl", root / "5-dev.jsonl"
+            restore_data(tmp, drive, run, renew_lease=False)
+        train, dev = root / f"{hours}-train.jsonl", root / f"{hours}-dev.jsonl"
         if not (
             train.is_file()
             and dev.is_file()
-            and sha(train) == cfg["manifest"]
-            and sha(dev) == cfg["validation"]
+            and sha(train) == cfg.get("manifest")
+            and sha(dev) == cfg.get("validation")
         ):
             continue
         rows, valid = groups_from(train), groups_from(dev)
@@ -83,11 +159,13 @@ def snapshot(drive, tmp, device):
             if len(pool) < 24 or sum(r[0] == lang for r in valid) != 32:
                 raise SetupIssue("DATA_MISMATCH · expected 32 validation clips per group.")
             sample.extend(random.Random(312).sample(pool, 24))
-        if {r[1] for r in rows}.intersection(r[1] for r in valid):
-            raise SetupIssue("DATA_MISMATCH · train and dev audio overlap.")
+        if len(valid) != 96 or {r[1] for r in rows}.intersection(r[1] for r in valid):
+            raise SetupIssue("DATA_MISMATCH · invalid validation size or train/dev audio overlap.")
+        if hours == 25 and {r[2] for r in rows}.intersection(r[2] for r in valid):
+            raise SetupIssue("DATA_MISMATCH · pilot train/dev transcript overlap.")
         if all((root / "clips" / r[1][:2] / (r[1] + ".flac")).is_file() for r in sample + valid):
-            return model.eval(), root, sample, valid, state["validation"][-1][2]
-    raise SetupIssue("DATA_MISMATCH · missing recovery manifests or clips.")
+            return root, sample, valid
+    raise SetupIssue("DATA_MISMATCH · missing matching manifests or clips.")
 
 
 @torch.inference_mode()
@@ -103,12 +181,16 @@ def predict(model, root, rows, device):
     return data
 
 
-def decode(logp, penalties):
+def decode_path(logp, penalties):
     blank, space = penalties
     adjusted = logp.clone()
     adjusted[:, 0] -= blank
     adjusted[:, SYMBOLS.index(" ")] -= space
-    return greedy(adjusted.argmax(-1).tolist())
+    return adjusted.argmax(-1).tolist()
+
+
+def decode(logp, penalties):
+    return greedy(decode_path(logp, penalties))
 
 
 def edits(ref, hyp):
@@ -128,7 +210,8 @@ def edits(ref, hyp):
 def evaluate(data, penalties, detailed=False):
     report = {}
     for lang, items in data.items():
-        pairs = [(ref, decode(out, penalties)) for ref, out in items]
+        paths = [decode_path(out, penalties) for _, out in items]
+        pairs = [(ref, greedy(path)) for (ref, _), path in zip(items, paths, strict=True)]
         n = sum(len(ref) for ref, _ in pairs)
         text = "".join(h for _, h in pairs)
         stats = {
@@ -139,7 +222,12 @@ def evaluate(data, penalties, detailed=False):
         }
         if detailed:
             total, deleted, inserted = map(sum, zip(*(edits(r, h) for r, h in pairs)))
+            frames = max(1, sum(map(len, paths)))
+            space = SYMBOLS.index(" ")
             stats.update(
+                blank_fraction=sum(p.count(0) for p in paths) / frames,
+                space_frames=sum(p.count(space) for p in paths) / frames,
+                latin=len({c for c in text if "a" <= c <= "z"}),
                 deleted=deleted / n,
                 inserted=inserted / n,
                 replaced=(total - deleted - inserted) / n,
@@ -155,7 +243,34 @@ def mean(report):
     return sum(m["cer"] for m in report.values()) / len(report)
 
 
-def compare(train, dev, expected):
+def pilot_summary(split, report):
+    for lang, m in report.items():
+        print(
+            f"{split} {lang} · CER {m['cer']:.2%} · length {m['length']:.2%}"
+            f" · deletions {m['deleted']:.2%} · blank frames {m['blank_fraction']:.2%}"
+            f" · space frames {m['space_frames']:.2%} · emitted spaces {m['spaces']:.2%}"
+            f" · symbols {m['symbols']} · Latin letters {m['latin']}/26"
+        )
+
+
+def matches_baseline(old, expected, pilot25):
+    for lang in GROUPS:
+        got, saved = old[lang], expected[lang]
+        if abs(got["cer"] - saved["cer"]) > 0.005:
+            return False
+        if pilot25 and (
+            any(
+                abs(got[k] - saved[s]) > 0.005
+                for k, s in (("length", "length_ratio"), ("spaces", "spaces"),
+                             ("blank_fraction", "blank_fraction"), ("space_frames", "space_frames"))
+            )
+            or got["symbols"] != saved["symbols"] or got["empty"] != saved["empty"]
+        ):
+            return False
+    return True
+
+
+def compare(train, dev, expected, *, pilot25=False):
     # Select a single nonzero challenger before inspecting any dev predictions.
     trials = {p: evaluate(train, p) for p in GRID}
     test = min((p for p in GRID if p != BASE), key=lambda p: (mean(trials[p]), sum(p)))
@@ -174,8 +289,12 @@ def compare(train, dev, expected):
                 f"{m['inserted']:.1%} | {m['length']:.1%} | {m['spaces']:.1%} | "
                 f"{m['symbols']} | {m['empty']}"
             )
+    if pilot25:
+        pilot_summary("Train greedy", evaluate(train, BASE, detailed=True))
+        pilot_summary("Dev greedy", old)
+        pilot_summary("Dev adjusted", new)
     gain = mean(old) - mean(new)
-    if any(abs(old[g]["cer"] - expected[g]["cer"]) > 0.005 for g in GROUPS):
+    if not matches_baseline(old, expected, pilot25):
         label = "BASELINE_MISMATCH"
     elif gain < 0.02:
         label = "NO_CLEAR_GAIN"
@@ -192,27 +311,39 @@ def compare(train, dev, expected):
             f" · deletions {old[g]['deleted']:.1%} → {new[g]['deleted']:.1%}"
             f" · chars {old[g]['symbols']} → {new[g]['symbols']}"
         )
-    print("REVIEW unchanged. No training, promotion, Drive or dashboard writes.")
+    status = "QUALITY_HOLD" if pilot25 else "REVIEW"
+    print(f"{status} unchanged. No training, promotion, Drive or dashboard writes.")
     return label
 
 
-def main():
+def main(argv=()):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pilot25", action="store_true", help="Audit held S3.3 best at 10944")
+    parser.add_argument("--data-root", type=Path, help="Reuse a matching local 25-hour data folder")
+    args = parser.parse_args(argv)
+    if args.data_root and not args.pilot25:
+        parser.error("--data-root requires --pilot25")
     torch.set_num_threads(2)
     with TemporaryDirectory(prefix="s2s-decode-") as folder:
         device = "cuda" if torch.cuda.is_available() else "cpu"
         print("Checking Drive · read only", flush=True)
         with redirect_stdout(io.StringIO()):
             drive = Cloud(setup=False)
-        model, root, sample, valid, expected = snapshot(drive, Path(folder), device)
+        if args.pilot25:
+            model, root, sample, valid, expected = pilot_snapshot(
+                drive, Path(folder), device, args.data_root
+            )
+        else:
+            model, root, sample, valid, expected = snapshot(drive, Path(folder), device)
         print("Train sample · 72 clips", flush=True)
         train = predict(model, root, sample, device)
         print("Dev · 96 clips", flush=True)
         dev = predict(model, root, valid, device)
-        compare(train, dev, expected)
+        compare(train, dev, expected, pilot25=args.pilot25)
 
 
 if __name__ == "__main__":
     try:
-        main()
+        main(sys.argv[1:])
     except Exception as exc:  # noqa: BLE001 - redact credentials and Drive URLs
         raise SystemExit(describe(exc, "DECODE")) from None
