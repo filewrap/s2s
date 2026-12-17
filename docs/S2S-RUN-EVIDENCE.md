@@ -158,3 +158,24 @@ a retry, without editing the archived notebook or changing the held model.
 It has not been run.
 
 Dot posted the one-shot private-notebook fallback in Handoff `1797523823207-0`. At this ledger revision, execution and preparation results are unconfirmed. No new CER or checkpoint promotion.
+
+## Correction receipt: S3.3 audit and preparation provenance
+
+Append to the existing receipts; do not delete or overwrite either report.
+
+Musie's correction (Handoff `1797523908942-0`) reports that, at 21:40–21:42
+IST, the original notebook view still showed run `383095748` as a running
+CPU draft. The second cell was pinned to `ab3a12d`, and visible output stopped
+at **restore 2/8**, with no terminal result or error. No preparation cell was
+visible. It is unresolved whether the earlier completion and save-blocker
+reports refer to a duplicate run or a mismatched UI/run view. Retain the
+earlier numbers as **operator-reported, unreconciled**; do not use them for
+training or promotion decisions.
+
+The separate private CPU fallback stopped before inserting or executing a
+cell because the new notebook did not have approved `HF_TOKEN` access
+(Handoff `1797524463274-0`). No training or data output was produced.
+
+The last observed **S2S Live** entry is unchanged: December 15 at 13:05:50 IST,
+step 10,944, **Paused / QUALITY_HOLD**. `B2=RUN` is a control setting, not a
+heartbeat or proof that a job started.
