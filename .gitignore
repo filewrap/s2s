@@ -13,3 +13,8 @@ runs/
 *.tar
 *.parquet
 experiments/
+# Lab artifacts stay private
+listen-private*.html
+benchmark.jsonl
+intake.jsonl
+*.sqlite

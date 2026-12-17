@@ -1,0 +1,4 @@
+-r requirements.txt
+google-api-python-client>=2.130,<3
+openai-whisper==20250625
+langid==1.1.6

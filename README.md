@@ -1,5 +1,7 @@
 # s2s / हिंदी और Hinglish
 
+**[S3.3-A → S3.5 · Private Kaggle Lab](docs/LAB.md)** · [Run cell](notebooks/kaggle_lab.ipynb) · [Measured checks](reports/s33-checks.md)
+
 **[V2 QUALITY_HOLD और best 2030 के बाद V3](docs/V3.md)** · [Notebook](notebooks/kaggle_v3.ipynb)
 
 **[Recovery 2175 के बाद एक Kaggle सेल से S3.5 तक](docs/ADVANCE.md)** · [Notebook](notebooks/kaggle_advance.ipynb)

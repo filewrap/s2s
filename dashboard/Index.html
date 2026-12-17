@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}body{margin:0;background:#f6f6f5;color:#161616;font:14px system-ui}main{max-width:790px;margin:auto;padding:clamp(12px,4vw,32px)}header,section,.flex,nav{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+h1{font-size:22px;letter-spacing:-1px}h2{font-size:16px;margin:0}aside{background:#fff;border:1px solid #ddd;border-radius:15px;padding:16px;margin:10px 0}strong{font-size:clamp(19px,5vw,34px);letter-spacing:-1px}progress{width:100%;accent-color:black;margin-top:10px;height:9px}button{border:1px solid #bbb;background:white;padding:9px 13px;border-radius:20px;cursor:pointer}button:first-child,button:hover,b{background:#171717;color:white}button:disabled{opacity:.43}b{padding:6px 10px;border-radius:20px}small,dt{font-size:12px;color:#626262}dl{margin:0}.row{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #eee}dd{margin:0;text-align:right;overflow-wrap:anywhere}svg{width:100%;height:110px}.item{min-width:72px}nav{justify-content:start}p{overflow-wrap:anywhere}
+</style></head><body><main><header><h1>S2S / Lab</h1><b id="state">Connecting</b></header>
+<small id="clock">Waiting for Sheets</small><aside><section><h2 id="phase">Worker</h2><span id="step"></span></section><progress id="bar" value="0" max="1"></progress><p id="note"></p><nav id="actions"></nav><p id="ack" role="status"></p></aside>
+<aside><h2>Character error rate</h2><p class="flex" id="metrics"></p><svg id="plot" viewBox="0 0 320 110" role="img" aria-label="Mean CER across completed epochs"></svg><small id="legend"></small></aside>
+<aside><h2>Session</h2><dl id="detail"></dl></aside><aside><h2>Recent events</h2><dl id="events"></dl></aside></main>
+<script>
+const el=id=>document.getElementById(id),put=(id,x)=>el(id).textContent=x
+const add=(target,tag,t)=>{const n=document.createElement(tag);n.textContent=t;target.append(n);return n}
+let data,busy=false
+function fail(){busy=false;put('state','Offline');put('ack','Refresh failed. Check the private sheet.');buttons(true)}
+function buttons(disabled){document.querySelectorAll('button').forEach(b=>b.disabled=disabled)}
+function read(){if(busy)return;busy=true;google.script.run.withSuccessHandler(render).withFailureHandler(fail).snapshot()}
+function send(cmd){
+ if(busy||!data||!confirm('Send '+cmd+' to Lab?'))return
+ busy=true;buttons(true)
+ google.script.run.withSuccessHandler(render).withFailureHandler(fail).sendCommand(cmd,data.rows[26][1],data.rows[1][1])
+}
+function list(id,rows){const root=el(id);root.replaceChildren();for(const [a,b] of rows){const row=add(root,'div','');row.className='row';add(row,'dt',a);add(row,'dd',b)}}
+function render(d){
+ busy=false;data=d;buttons(false)
+ const v=i=>d.rows[i-1][1],stale=v(4)==='Running'&&d.age>180
+ put('state',stale?'STALE':v(4));put('clock',v(3));put('phase',v(5));put('step',v(7)+' / '+v(8));put('note',v(6))
+ put('ack','Request '+v(2)+' · '+v(26));el('bar').value=Number(v(7))/Number(v(8))||0
+ el('metrics').replaceChildren()
+ ;['Hindi','Hinglish','English'].forEach((label,i)=>{const box=add(el('metrics'),'span','');box.className='item';add(box,'small',label);add(box,'br','');add(box,'strong',v(16+i))})
+ const rates=d.history.filter(r=>r[1]===v(5)&&r[8]==='Epoch').map(r=>parseFloat(r[7])).filter(Number.isFinite)
+ const plot=el('plot');plot.replaceChildren();plot.style.display=rates.length>1?'block':'none'
+ if(rates.length>1){const line=document.createElementNS('http://www.w3.org/2000/svg','polyline')
+ line.setAttribute('points',rates.map((n,i)=>[5+310*i/(rates.length-1),105-100*n/Math.max(100,...rates)].join(',')).join(' '));line.setAttribute('stroke','black');line.setAttribute('stroke-width','2');line.setAttribute('fill','none');plot.append(line)}
+ put('legend',rates.length?'Epoch mean CER · best '+Math.min(...rates).toFixed(2)+'%':'Waiting for validation')
+ list('detail',d.rows.filter((_,i)=>i>=8&&![16,17,18,26,29].includes(i+1)))
+ list('events',d.history.slice(-8).reverse().map(r=>[r[0],r[1]+' · '+r[8]+' · '+r[7]]))
+}
+for(const cmd of ['RUN','PAUSE','SAVE','VALIDATE','HALVE_LR','RESTORE_BEST','STOP'])add(el('actions'),'button',cmd.replaceAll('_',' ')).onclick=()=>send(cmd)
+buttons(true);read();setInterval(read,15000)
+</script></body></html>
