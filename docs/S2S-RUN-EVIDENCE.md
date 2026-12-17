@@ -126,3 +126,35 @@ length; measured versus operator-reported evidence; and decision against the
 unchanged gate. Record failures and unmatched comparisons explicitly. Keep
 audio, transcripts, credentials, private file IDs, and private logs out of the
 ledger.
+
+## Run receipt: Held S3.3 acoustic probe
+
+Append to the [v1 evidence ledger](https://github.com/filewrap/s2s/commit/6d12e386318597f0e0b039b4c228de5dff1ff502); do not replace its pending-state record.
+
+Musie reported completion of run `383095748` (Handoff `1797523109402-0`).
+The run restored the archived data from Drive, used the exact probe commit
+`ab3a12d76f124447f0fa220b459fd9773e2f0281`, and finished in **222.651 s**.
+It audited held checkpoint **10,944** on 96 unchanged dev clips, 32 per group.
+
+| Language | Greedy CER | Substitution / deletion / insertion | CTC slack, min / median frames | True target lower CTC NLL | Median wrong − true NLL per symbol |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hindi | 68.70% | 34.26% / 34.26% / 0.18% | 226 / 392 | 23/30 | +0.0928 |
+| Hinglish | 73.53% | 17.22% / 56.25% / 0.06% | 99 / 208.5 | 21/30 | +0.2441 |
+| US English | 73.44% | 13.39% / 60.05% / 0.00% | 151 / 321 | 18/30 | +0.0489 |
+
+Every group had zero padded-evaluation mismatches, impossible or near-limit
+CTC alignments (at most 10 slack frames), ties, and nonfinite pairs. Two of
+32 clips per group had no eligible wrong target. Positive NLL differences
+favor the true target; they do not verify the reference transcript. The
+observed deletion burden is not explained by insufficient CTC frames or
+the tested padding path on these clips. The audit did not train, change the
+archive, validate label correctness, or change **QUALITY_HOLD**.
+
+**Separate preparation attempt: blocked before execution.** Musie reported
+the archive notebook showed **Failed to save draft** twice (Handoff
+`1797523388849-0`). No preparation run started; this is not a model or
+checkpoint failure. A separate private, disposable notebook is proposed for
+a retry, without editing the archived notebook or changing the held model.
+It has not been run.
+
+Dot posted the one-shot private-notebook fallback in Handoff `1797523823207-0`. At this ledger revision, execution and preparation results are unconfirmed. No new CER or checkpoint promotion.
