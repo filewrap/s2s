@@ -12,7 +12,7 @@ S2S_REFRESH_TOKEN. Add HF_TOKEN with approved IndicVoices access for expansion.
 Never paste secret values into a cell or log. Launch only one lab worker.
 
 Copy the cell in [kaggle_lab.ipynb](../notebooks/kaggle_lab.ipynb). The complete
-path is also available as python -m ops.lab --run --hours 10.5 --until 100
+path is also available as python -m ops.lab --run --hours 10.5 --until 300
 from a checkout with requirements-lab.txt installed. A time budget limits
 the invocation. It does not extend a Kaggle session or schedule another.
 
@@ -21,7 +21,10 @@ the invocation. It does not extend a Kaggle session or schedule another.
 2. In the **Lab** tab change **B2** from PAUSE to RUN within ten minutes.
    If the cell has exited, set RUN and launch the identical cell again.
 3. Check Lab rows 3–9 and History. A command is a request. Check worker,
-   timestamp, step and Drive step to confirm progress. First setup creates
+   timestamp, step and Drive step to confirm progress. During an audio audit,
+   step counts checked clips and Drive step counts saved decisions. During
+   training these count optimizer updates. Older builds may show a dash for
+   saved decisions. First setup creates
    S2S-Kaggle-v1 / S3-Lab-v1 / S2S Lab. Audio, labels and checkpoints stay
    out of the repository and public notebook outputs.
 4. SAVE, VALIDATE and HALVE_LR are one-shot training requests. Wait for row
@@ -66,15 +69,28 @@ the invocation. It does not extend a Kaggle session or schedule another.
   from random weights for 12 epochs each on the screened pool with the same
   ordering and time/frequency masks. No pretrained weights enter either.
   Both use stride 2 and raw greedy CTC. A single seed is exploratory.
-- --until 50 or 100 expands on improvement with stable English. Desired
-  gross Hindi / Hinglish / English hours are 30/15/5 and 60/30/10.
-  The actual screened hours are logged. No missing language is replaced.
-  DATA_SHORT means the approved source list or accepted hours fall short.
-  HF_TOKEN errors require checking the read grant in this notebook.
-  QUALITY_HOLD means inspect results. It never means restart from scratch.
-- --until 100 requires two qualifying validations at best under the original
-  100-hour gate before testing. It uses the separate benchmark below. There
-  is no automatic release, overwrite or assertion of a 300-hour run.
+- The expansion stages keep the exact 25 h pilot records, then add unique
+  records in index order. Reuse requires an intact prior manifest signature
+  and an identical full record. The single English shard provided 4.41 h in
+  the pilot pool, so each stage retains its original 3 h training slice.
+  If version f9ba99c stops at DATA_SHORT for English, use the updated lab
+  notebook once the old job exits. Saved shards and completed 25 h arms
+  are reused. Never run the versions concurrently.
+
+| Last stage | Gross Hindi / Hinglish / English hours | Epochs | Check before proceeding |
+|---|---|---|---|
+| --until 50 | 32 / 15 / 3 | 8 | Better Hindi + Hinglish mean |
+| --until 100 | 65 / 32 / 3 | 8 | Two valid epochs ending at best, macro CER ≤52% |
+| --until 300 | 237 / 60 / 3 | 5 | Two valid epochs ending at best, macro CER ≤40% |
+
+The 100 h command stops before the locked test. Use --until 300 for the
+full route including S3.5. Each stage checks raw CER improvement and the
+existing coverage and validation rules in code. These are gross targets,
+not guaranteed accepted hours. Inspect individual accepted hours, WER,
+empty predictions and language balance. The private HF_TOKEN needs read
+access for gated Hindi shards. DATA_SHORT means sources or accepted hours
+fell short. QUALITY_HOLD calls for review. Neither is a reason to erase
+weights or blindly restart. A session may end well before expansion finishes.
 
 ## Independent benchmark
 

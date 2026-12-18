@@ -21,9 +21,25 @@ from ops.connection import describe
 from ops.snapshots import restore_data
 from ops.lab_board import Board
 from voice import pipeline as p, recovery, benchmark, quality as q, lab_train as t
-from voice.corpus import Hold, sources
+from voice.corpus import MIX, Hold, sources
 from voice.lab_model import build
 from voice.s3 import load_model
+
+
+# Only one English FLEURS training shard is configured. The pilot index
+# contains 4.41 h after deduplication. Keep its 3 h slice at every scale.
+TARGETS = {50: (32, 15, 3), 100: MIX[100], 300: MIX[300]}
+
+
+def qualified(result, hours):
+    # History at the best checkpoint, never an unrelated later pair.
+    history = result["history"]
+    for i, (step, _) in enumerate(history):
+        if step == result["best_step"]:
+            return i > 0 and all(
+                not t.blockers(metrics, hours) for _, metrics in history[i - 1 : i + 1]
+            )
+    return False
 
 
 class Lab:
@@ -196,24 +212,36 @@ class Lab:
             self.view[9] = obj["state"]["step"]
 
 
-def audit(lab, rows, dev, name):
-    signature = hashlib.sha256(
+def signature_for(rows, dev):
+    return hashlib.sha256(
         json.dumps([rows, dev, "whisper-small-2"]).encode()
     ).hexdigest()
+
+
+def audit(lab, rows, dev, name, previous=None):
+    signature = signature_for(rows, dev)
     key = "audit-" + name
     data = lab.read(key) if lab.has(key) else dict(signature=signature, cache={})
     if data["signature"] != signature:
         raise Hold("AUDIT_MISMATCH")
     cache = data["cache"]
+    prefix = {"pilot": "S3.3-B", "50": "S3.4", "100": "S3.4", "300": "S3.5"}[name]
     lab.view.update(
         {
-            5: "S3.3-B · " + name,
+            5: prefix + " · " + ("pilot" if name == "pilot" else name + "h audit"),
             6: "Language and alignment screening",
             7: len(cache),
             8: len(rows) + len(dev),
         }
     )
+    for field in [9, 10, 11, 12, 13, 23, 24, 25, 31, 32]:
+        lab.view.pop(field, None)
+    lab.view[9] = len(cache)
     last = time.monotonic()
+
+    def save_cache():
+        lab.write(key, data)
+        lab.view[9] = len(cache)
 
     def tick(n, total):
         nonlocal last
@@ -225,29 +253,35 @@ def audit(lab, rows, dev, name):
             )
         lab.poll()
         if time.monotonic() - last > 240:
-            lab.write(key, data)
+            save_cache()
             last = time.monotonic()
 
-    if name != "pilot" and not cache and lab.has("audit-pilot"):
-        # Reuse inference only for byte-identical pilot records; recompute new rows.
-        old = lab.read("audit-pilot")["cache"]
-        pilot = p.groups_from(lab.data / "25-train.jsonl") + dev
-        keys = {tuple(r) for r in pilot}
+    if previous and not cache:
+        prior_name, prior_rows = previous
+        prior = lab.read("audit-" + prior_name)
+        if prior["signature"] != signature_for(prior_rows, dev):
+            raise Hold("AUDIT_MISMATCH · prior manifest changed")
+        keys = {tuple(r) for r in prior_rows + dev}
         cache.update(
-            {r[1]: old[r[1]] for r in rows + dev if tuple(r) in keys and r[1] in old}
+            {r[1]: prior["cache"][r[1]] for r in rows + dev if tuple(r) in keys}
         )
+        lab.view[7] = len(cache)
+        del prior, keys
     if len(cache) != len(rows) + len(dev):
         lab.guard("Loading multilingual audio screener", force=True)
         listener = q.Listener(lab.device)
+        lab.view[6] = "Checking spoken language and transcripts"
         try:
             q.screen(lab.data, rows, dev, listener, cache, tick)
         except (Hold, KeyboardInterrupt):
-            lab.write(key, data)
+            save_cache()
             raise
         del listener
         if lab.device == "cuda":
             torch.cuda.empty_cache()
-        lab.write(key, data)
+        save_cache()
+    lab.view[7] = len(cache)
+    lab.view[9] = len(cache)
     clean = [r for r in rows if cache[r[1]]["status"] == "PASS"]
     lab.view[32] = round(sum(r[3] for r in clean) / q.HOUR, 3)
     counts = q.Counter(v["status"] for v in cache.values())
@@ -267,11 +301,15 @@ def audit(lab, rows, dev, name):
 def expand(lab, hours):
     # Only extend the isolated SQLite copy. Keep original 25h manifests byte-identical.
     lab.training = False
-    lab.view[5] = f"S3.4 · {hours}h intake"
-    targets = {50: (30, 15, 5), 100: (60, 30, 10)}[hours]
+    stage = "S3.5" if hours == 300 else "S3.4"
+    lab.view[5] = f"{stage} · {hours}h intake"
+    targets = TARGETS[hours]
     pool = BackedPool(lab.data, lab)
     rows = []
     with closing(pool.db):
+        # A stage must be a superset of the exact shuffled pilot, including
+        # English. SQLite id order differs from the pilot within a shard.
+        pilot = p.groups_from(lab.data / "25-train.jsonl")
         for g, h in zip(q.LANGS, targets):
             for key, item in sources(g):
                 if pool.totals().get(g, 0) >= h:
@@ -279,15 +317,19 @@ def expand(lab, hours):
                 if item.get("gated"):
                     get_hf()
                 pool.ingest(g, key, item, lab.guard)
-            n = 0
+            prefix = [r for r in pilot if r[0] == g]
+            rows.extend(prefix)
+            seen = {r[1] for r in prefix}
+            n = sum(r[3] for r in prefix)
             for row in pool.db.execute(
                 "SELECT lang,sha,label,samples,source,speaker FROM clips WHERE lang=? AND part='train' ORDER BY id",
                 (g,),
             ):
-                rows.append(list(row))
-                n += row[3]
                 if n >= h * q.HOUR:
                     break
+                if row[1] not in seen:
+                    rows.append(list(row))
+                    n += row[3]
             if n < h * q.HOUR:
                 raise Hold(f"DATA_SHORT · {g} {n / q.HOUR:.2f} of {h} h available")
     return rows
@@ -433,7 +475,8 @@ def campaign(lab, args):
     chosen = t.winner(results)
     print("Best clean arm", chosen, results[chosen]["best"], flush=True)
     excluded = train_rows + dev
-    for hours in (50, 100):
+    previous = ("pilot", train_rows)
+    for hours in TARGETS:
         if int(args.until) < hours:
             break
         current = results[chosen]
@@ -442,29 +485,38 @@ def campaign(lab, args):
             or current["best_metrics"]["en_us"]["cer"] > base["en_us"]["cer"] + 0.02
         ):
             return "QUALITY_HOLD · no better clean candidate with stable English"
+        if hours == 300 and not qualified(current, 100):
+            return "QUALITY_HOLD · two qualifying 100h validations required before 300h"
         larger = expand(lab, hours)
-        expanded = audit(lab, larger, dev, str(hours))
+        expanded = audit(lab, larger, dev, str(hours), previous)
+        previous = (str(hours), larger)
         excluded += larger
         if sum(r[3] for r in expanded) < 1.1 * sum(r[3] for r in clean):
             raise Hold("DATA_SHORT · accepted hours grew by less than 10%")
+        if any(
+            sum(r[3] for r in expanded if r[0] == g) < 0.5 * q.HOUR
+            for g in q.LANGS
+        ):
+            raise Hold("COVERAGE_HOLD · insufficient screened language coverage")
         source = chosen + "-best"
         arch = lab.read(source)["config"]["architecture"]
         name = "scale" + str(hours)
         results[name] = train(
-            lab, name, expanded, dev, 8 * math.ceil(len(expanded) / 16), arch, source
+            lab, name, expanded, dev,
+            (5 if hours == 300 else 8) * math.ceil(len(expanded) / p.BATCH),
+            arch, source,
         )
         if results[name]["best"] >= current["best"]:
             return "QUALITY_HOLD · expanded model did not improve"
         chosen = name
         clean = expanded
-    if args.until != "100":
+    if args.until not in ("100", "300"):
         return "RESEARCH_COMPLETE · no promotion"
     best = results[chosen]
-    idx = next(i for i, (s, m) in enumerate(best["history"]) if s == best["best_step"])
-    if idx == 0 or any(
-        t.blockers(m, 100) for _, m in best["history"][idx - 1 : idx + 1]
-    ):
+    if not qualified(best, int(args.until)):
         return "QUALITY_HOLD · two qualifying validation epochs required at best"
+    if args.until == "100":
+        return "S3.4_COMPLETE · continue with --until 300 before locked evaluation"
     return independent(lab, chosen, excluded, args.benchmark)
 
 
@@ -487,7 +539,7 @@ def main():
         ],
     )
     parser.add_argument(
-        "--until", choices=["compare", "25", "50", "100"], default="100"
+        "--until", choices=["compare", "25", "50", "100", "300"], default="100"
     )
     parser.add_argument(
         "--benchmark", type=Path, default=Path("/kaggle/input/s2s-benchmark")
