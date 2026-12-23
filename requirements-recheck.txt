@@ -1,0 +1,3 @@
+-r requirements-lab.txt
+transformers==4.57.3
+safetensors>=0.4.3,<1
