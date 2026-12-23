@@ -228,3 +228,40 @@ def test_resume(tmp_path, monkeypatch):
     assert calls == ["turbo", "hi"] * 3
     rc.screen(*args, "id")
     assert len(calls) == 6
+
+
+def test_blind_calibration():
+    from ops.recheck_calibration import compare
+
+    rows = [
+        {
+            "blind_pilot_key": k,
+            "group": "hi_in",
+            "s35_status": "PASS",
+            "s36_diagnostic_if_review": "HOLD_LANGUAGE",
+        }
+        for k in ("a", "b", "c")
+    ]
+    a = {
+        "reviewer": "a",
+        "panel": "v1",
+        "answers": {"a": "OK", "b": "WRONG", "c": "OK"},
+    }
+    b = {
+        "reviewer": "b",
+        "panel": "v1",
+        "answers": {"a": "OK", "b": "WRONG", "c": "UNSURE"},
+    }
+    assert {k[-1]: n for k, n in compare(rows, a, b).items()} == {
+        "both_ok": 1,
+        "both_wrong": 1,
+        "unresolved": 1,
+    }
+    for invalid in [
+        a,
+        dict(b, panel="v2"),
+        dict(b, answers={"a": "OK"}),
+        dict(b, answers=dict(b["answers"], a="bad")),
+    ]:
+        with pytest.raises(Hold):
+            compare(rows, a, invalid)
